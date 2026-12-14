@@ -42,7 +42,8 @@ It cannot prove that a determined provider did nothing; see the
   minimum severity. See [notifications](docs/notifications.md).
 - **CLI and TUI**: list, inspect and acknowledge events; the TUI shows
   events, watched resources and expectations. See [usage](docs/usage.md).
-- **Web dashboard**: the same, in a browser, with OpenID Connect sign-in
+- **Web dashboard**: the same in a browser, plus a page per host (facts,
+  volumes, moves, its events), with OpenID Connect sign-in
   (PKCE, verified ID tokens, group checks) or a bearer token. See
   [web dashboard](docs/web.md).
 - **Nix**: a sandboxed NixOS service, or a Home Manager user service that

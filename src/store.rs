@@ -56,6 +56,16 @@ pub struct ResourceRow {
     /// Where it runs, as far as the provider tells (host hash, fault domain).
     #[serde(default)]
     pub location: String,
+    /// `server`, `volume`, `instance` or `guest`.
+    #[serde(default)]
+    pub kind: String,
+    /// What the provider says about it (flavor, zone, addresses, ...), for
+    /// display.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub facts: BTreeMap<String, String>,
+    /// Ids of related resources: the servers a volume is attached to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<String>,
 }
 
 /// Announced maintenance: events that match are marked expected and

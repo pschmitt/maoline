@@ -75,6 +75,8 @@ pub struct InstanceSnap {
 pub struct InstanceObs {
     pub id: String,
     pub snap: InstanceSnap,
+    /// For display only.
+    pub facts: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -463,7 +465,40 @@ impl Oci {
                 if id.is_empty() || !self.watched(&id, &name) {
                     continue;
                 }
+                let mut facts = BTreeMap::new();
+                for (k, v) in [
+                    ("shape", str_field(&i, "shape").map(str::to_string)),
+                    (
+                        "ocpus",
+                        i["shapeConfig"]["ocpus"].as_f64().map(|n| n.to_string()),
+                    ),
+                    (
+                        "memory",
+                        i["shapeConfig"]["memoryInGBs"]
+                            .as_f64()
+                            .map(|n| format!("{n} GB")),
+                    ),
+                    (
+                        "availability domain",
+                        str_field(&i, "availabilityDomain").map(str::to_string),
+                    ),
+                    (
+                        "fault domain",
+                        str_field(&i, "faultDomain").map(str::to_string),
+                    ),
+                    ("region", str_field(&i, "region").map(str::to_string)),
+                    ("created", str_field(&i, "timeCreated").map(str::to_string)),
+                    (
+                        "maintenance due",
+                        str_field(&i, "timeMaintenanceRebootDue").map(str::to_string),
+                    ),
+                ] {
+                    if let Some(v) = v.filter(|v| !v.is_empty()) {
+                        facts.insert(k.to_string(), v);
+                    }
+                }
                 obs.instances.push(InstanceObs {
+                    facts,
                     id,
                     snap: InstanceSnap {
                         name,
@@ -538,6 +573,9 @@ impl Source for Oci {
                 name: i.snap.name.clone(),
                 state: i.snap.state.clone(),
                 location: i.snap.fault_domain.clone(),
+                kind: "instance".into(),
+                facts: i.facts.clone(),
+                related: Vec::new(),
             })
             .collect();
         Ok(Poll {
@@ -560,6 +598,7 @@ mod tests {
     fn inst(id: &str, state: &str, fd: &str) -> InstanceObs {
         InstanceObs {
             id: id.into(),
+            facts: BTreeMap::new(),
             snap: InstanceSnap {
                 name: format!("{id}-name"),
                 state: state.into(),

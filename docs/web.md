@@ -1,8 +1,13 @@
 # Web dashboard
 
-The dashboard shows the sources, the events and the expectations, like the
-TUI, and lets you acknowledge events and add or remove expectations. It reads
-and writes the same state directory as the watcher.
+The dashboard shows the watched hosts, the sources, the events and the
+expectations, like the TUI, and lets you acknowledge events and add or remove
+expectations. It reads and writes the same state directory as the watcher.
+
+Each host has its own page (`#host=<source>/<id>`): what the provider says
+about it (flavor or shape, zone, addresses, the hypervisor host id, launch
+and creation times), its attached volumes, how often it moved, and its
+events, newest first.
 
 ## Running it
 

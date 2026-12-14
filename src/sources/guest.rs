@@ -247,6 +247,22 @@ impl Source for Guest {
             name: facts.hostname.clone(),
             state: format!("up since {}", facts.boot_time.strftime("%Y-%m-%d %H:%M")),
             location: facts.product.clone(),
+            kind: "guest".into(),
+            facts: [
+                ("boot id", facts.boot_id.clone()),
+                ("machine id", facts.machine_id.clone()),
+                ("product", facts.product.clone()),
+                ("cpu", facts.cpu_model.clone()),
+                ("microcode", facts.microcode.clone()),
+                ("booted", facts.boot_time.to_string()),
+                ("dmi uuid", facts.dmi_uuid.clone().unwrap_or_default()),
+                ("instance id", facts.instance_id.clone().unwrap_or_default()),
+            ]
+            .into_iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+            related: Vec::new(),
         }];
         let next = GuestState {
             facts: Some(facts),

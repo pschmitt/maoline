@@ -52,6 +52,18 @@ form.exp { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 form.exp input { flex: 1 1 140px; }
 .muted { color: var(--muted); }
 .tag { font-size: 11px; border: 1px solid var(--line); border-radius: 10px; padding: 0 6px; margin-left: 4px; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; background: var(--card);
+         border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; word-break: break-word; }
+.back { color: inherit; text-decoration: none; font-size: 13px; }
+.hosthead { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 4px 0 12px; }
+.hosthead h2 { margin: 0; font-size: 20px; }
+.st { font-size: 12px; font-weight: 650; border-radius: 10px; padding: 1px 8px; border: 1px solid var(--line); }
+.st.good { color: var(--ok); } .st.bad { color: var(--crit); }
+a.host { color: inherit; font-weight: 600; }
+.pill { font-size: 11px; font-weight: 700; border-radius: 9px; padding: 0 6px; color: #fff; margin-right: 3px; }
+.pill.critical { background: var(--crit); } .pill.warning { background: var(--warn); }
 #err { display: none; background: var(--crit); color: #fff; padding: 8px 20px; }
 @media (max-width: 700px) { .hide-sm { display: none; } }
 </style>
@@ -66,12 +78,19 @@ form.exp input { flex: 1 1 140px; }
 </header>
 <div id="err"></div>
 <main>
+<div id="host-view" hidden></div>
+<div id="main-view">
   <div class="tiles">
     <div class="tile"><div class="n sev critical" id="n-critical">-</div><div class="l">open critical</div></div>
     <div class="tile"><div class="n sev warning" id="n-warning">-</div><div class="l">open warnings</div></div>
     <div class="tile"><div class="n sev info" id="n-info">-</div><div class="l">open info</div></div>
     <div class="tile"><div class="n" id="n-sources">-</div><div class="l">sources ok</div></div>
   </div>
+
+  <h2>Hosts</h2>
+  <table><thead><tr><th>Host</th><th>State</th><th class="hide-sm">Where</th><th class="hide-sm">Flavor</th>
+    <th class="hide-sm">Zone</th><th>Open</th><th class="hide-sm">Last event</th></tr></thead>
+  <tbody id="hosts"></tbody></table>
 
   <h2>Sources</h2>
   <table><thead><tr><th>Source</th><th>State</th><th class="hide-sm">Last poll</th><th>Summary</th></tr></thead>
@@ -95,6 +114,7 @@ form.exp input { flex: 1 1 140px; }
   </form>
   <table><thead><tr><th>Id</th><th>Until</th><th>Matches</th><th>Reason</th><th></th></tr></thead>
   <tbody id="exps"></tbody></table>
+</div>
   <p class="muted" id="foot"></p>
 </main>
 <script>
@@ -139,6 +159,108 @@ async function load() {
   } catch (e) { fail(e); }
 }
 
+const SEVS = {critical: 2, warning: 1, info: 0};
+const hostKinds = new Set(["server", "instance", "guest"]);
+
+function allResources() {
+  const out = [];
+  for (const [source, st] of Object.entries(state.sources))
+    for (const r of st.resources || []) out.push({...r, source});
+  return out;
+}
+
+function eventsFor(r, extraIds) {
+  const ids = new Set([r.id, ...(extraIds || [])]);
+  return state.events.filter((e) => e.source === r.source &&
+    (ids.has(e.resource_id) || (!e.resource_id && e.resource_name === r.name)));
+}
+
+function eventRows(evs) {
+  return evs.map((e) => {
+    const detail = open.has(e.id) ? `<pre>${esc(JSON.stringify({
+      id: e.id, kind: e.kind, resource: e.resource_id, name: e.resource_name, actor: e.actor,
+      occurred_at: e.occurred_at, observed_at: e.observed_at, expected: e.expected, details: e.details}, null, 2))}</pre>` : "";
+    return `<tr class="ev ${e.acked ? "acked" : ""}" data-id="${esc(e.id)}">
+      <td class="t" title="${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}</td>
+      <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
+      <td class="hide-sm">${esc(e.source)}</td>
+      <td><code>${esc(e.kind)}</code>${e.expected ? '<span class="tag">expected</span>' : ""}<br>${esc(e.summary)}${detail}</td>
+      <td>${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}</td></tr>`;
+  }).join("");
+}
+
+function pills(evs) {
+  const open_ = evs.filter((e) => !e.acked);
+  const c = open_.filter((e) => e.severity === "critical").length;
+  const w = open_.filter((e) => e.severity === "warning").length;
+  return (c ? `<span class="pill critical">${c}</span>` : "") + (w ? `<span class="pill warning">${w}</span>` : "") +
+    (!c && !w ? `<span class="muted">${open_.length || "-"}</span>` : "");
+}
+
+const goodState = (s) => /^(ACTIVE|RUNNING|available|in-use|up since)/i.test(s || "");
+const hostHref = (r) => "#host=" + encodeURIComponent(r.source) + "/" + encodeURIComponent(r.id);
+
+function renderHosts() {
+  const hosts = allResources().filter((r) => hostKinds.has(r.kind || "server"));
+  hosts.sort((a, b) => a.name.localeCompare(b.name));
+  $("hosts").innerHTML = hosts.map((r) => {
+    const evs = eventsFor(r);
+    const last = evs[0];
+    const f = r.facts || {};
+    return `<tr><td><a class="host" href="${hostHref(r)}">${esc(r.name)}</a> <span class="tag">${esc(r.source)}</span></td>
+      <td class="${goodState(r.state) ? "ok" : "bad"}">${esc(r.state)}${f.power && f.power !== "running" ? " / " + esc(f.power) : ""}</td>
+      <td class="hide-sm"><code>${esc(r.location)}</code></td>
+      <td class="hide-sm">${esc(f.flavor || f.shape || f.product || "")}</td>
+      <td class="hide-sm">${esc(f.zone || f["availability domain"] || "")}</td>
+      <td>${pills(evs)}</td>
+      <td class="hide-sm">${last ? `<span class="sev ${esc(last.severity)}">${esc(last.kind)}</span> ${ago(last.observed_at)}` : '<span class="muted">none</span>'}</td></tr>`;
+  }).join("") || `<tr><td colspan="7" class="muted">No hosts reported yet.</td></tr>`;
+}
+
+function renderHost(source, id) {
+  const all = allResources();
+  const r = all.find((x) => x.source === source && x.id === id);
+  if (!r) {
+    $("host-view").innerHTML = `<p><a class="back" href="#">&larr; all hosts</a></p><p class="muted">Not watched (any more): ${esc(source)}/${esc(id)}</p>`;
+    return;
+  }
+  const vols = all.filter((x) => x.source === source && x.kind === "volume" && (x.related || []).includes(id));
+  const evs = eventsFor(r, vols.map((v) => v.id));
+  const moves = evs.filter((e) => e.kind === "instance.host_changed" || e.kind === "instance.fault_domain_changed");
+  const facts = Object.entries(r.facts || {});
+  const lastPoll = state.sources[source] && state.sources[source].last_ok;
+  $("host-view").innerHTML = `
+    <p><a class="back" href="#">&larr; all hosts</a></p>
+    <div class="hosthead"><h2>${esc(r.name)}</h2>
+      <span class="st ${goodState(r.state) ? "good" : "bad"}">${esc(r.state)}</span>
+      <span class="tag">${esc(source)}</span> <span class="tag">${esc(r.kind || "server")}</span>
+      <span class="muted">checked ${ago(lastPoll)}</span></div>
+    <div class="tiles">
+      <div class="tile"><div class="n sev critical">${evs.filter((e) => !e.acked && e.severity === "critical").length}</div><div class="l">open critical</div></div>
+      <div class="tile"><div class="n sev warning">${evs.filter((e) => !e.acked && e.severity === "warning").length}</div><div class="l">open warnings</div></div>
+      <div class="tile"><div class="n">${evs.length}</div><div class="l">events kept</div></div>
+      <div class="tile"><div class="n">${moves.length}</div><div class="l">host moves</div></div>
+    </div>
+    <h2>Facts</h2>
+    <dl class="facts"><dt>id</dt><dd><code>${esc(r.id)}</code></dd>
+      ${r.location ? `<dt>where</dt><dd><code>${esc(r.location)}</code></dd>` : ""}
+      ${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${/(created|updated|launched|booted|due)$/.test(k) ? `${esc(v)} <span class="muted">(${ago(v)})</span>` : esc(v)}</dd>`).join("")}</dl>
+    ${vols.length ? `<h2>Volumes</h2><table><thead><tr><th>Volume</th><th>State</th><th>Size</th><th class="hide-sm">Type</th><th class="hide-sm">Device</th></tr></thead><tbody>
+      ${vols.map((v) => `<tr><td>${esc(v.name)}<br><code class="muted">${esc(v.id)}</code></td><td>${esc(v.state)}</td>
+        <td>${esc((v.facts || {}).size || "")}</td><td class="hide-sm">${esc((v.facts || {}).type || "")}</td>
+        <td class="hide-sm"><code>${esc((v.facts || {}).devices || "")}</code></td></tr>`).join("")}</tbody></table>` : ""}
+    <h2>Events</h2>
+    <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
+    <tbody>${eventRows(evs) || `<tr><td colspan="5" class="muted">Nothing happened to this host since maoline started watching it.</td></tr>`}</tbody></table>`;
+}
+
+function route() {
+  const m = location.hash.match(/^#host=([^/]+)\/(.+)$/);
+  $("host-view").hidden = !m;
+  $("main-view").hidden = !!m;
+  if (m) renderHost(decodeURIComponent(m[1]), decodeURIComponent(m[2]));
+}
+
 function render() {
   for (const k of ["critical", "warning", "info"]) $("n-" + k).textContent = state.open[k];
   const src = Object.entries(state.sources);
@@ -154,22 +276,14 @@ function render() {
     `<tr><td colspan="4" class="muted">No source has run yet.</td></tr>`;
   const sev = $("f-sev").value, onlyOpen = $("f-open").checked;
   const evs = state.events.filter((e) => (!sev || e.severity === sev) && (!onlyOpen || !e.acked));
-  $("events").innerHTML = evs.map((e) => {
-    const detail = open.has(e.id) ? `<pre>${esc(JSON.stringify({
-      id: e.id, kind: e.kind, resource: e.resource_id, name: e.resource_name, actor: e.actor,
-      occurred_at: e.occurred_at, observed_at: e.observed_at, expected: e.expected, details: e.details}, null, 2))}</pre>` : "";
-    return `<tr class="ev ${e.acked ? "acked" : ""}" data-id="${esc(e.id)}">
-      <td class="t" title="${esc(e.observed_at)}">${ago(e.observed_at)}</td>
-      <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
-      <td class="hide-sm">${esc(e.source)}</td>
-      <td><code>${esc(e.kind)}</code>${e.expected ? '<span class="tag">expected</span>' : ""}<br>${esc(e.summary)}${detail}</td>
-      <td>${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}</td></tr>`;
-  }).join("") || `<tr><td colspan="5" class="muted">Nothing to see. Suspiciously quiet.</td></tr>`;
+  $("events").innerHTML = eventRows(evs) || `<tr><td colspan="5" class="muted">Nothing to see. Suspiciously quiet.</td></tr>`;
   $("exps").innerHTML = state.expectations.map((x) =>
     `<tr><td><code>${esc(x.id)}</code></td><td class="t" title="${esc(x.until)}">${when(x.until)}</td>
      <td>${esc([x.source, x.resource, (x.kinds || []).join(", ")].filter(Boolean).join(" / ") || "everything")}</td>
      <td>${esc(x.reason)}</td><td><button data-unexpect="${esc(x.id)}">Remove</button></td></tr>`).join("") ||
     `<tr><td colspan="5" class="muted">Nothing expected: every event counts.</td></tr>`;
+  renderHosts();
+  route();
   $("foot").textContent = `maoline ${state.version} · ${state.total_events} events kept · updated ${new Date().toLocaleTimeString()}`;
 }
 
@@ -206,6 +320,7 @@ $("exp-form").addEventListener("submit", async (ev) => {
     load();
   } catch (e) { fail(e); }
 });
+window.addEventListener("hashchange", () => { if (state) { route(); window.scrollTo(0, 0); } });
 $("f-sev").addEventListener("change", render);
 $("f-open").addEventListener("change", render);
 load();

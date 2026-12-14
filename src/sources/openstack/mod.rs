@@ -97,6 +97,8 @@ pub struct ServerObs {
     pub status: String,
     pub host_id: String,
     pub actions: Vec<Action>,
+    /// For display only.
+    pub facts: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -127,6 +129,9 @@ pub struct VolumeObs {
     pub id: String,
     pub name: String,
     pub attached_to: BTreeSet<String>,
+    pub status: String,
+    /// For display only.
+    pub facts: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -551,6 +556,7 @@ impl OpenStack {
             };
             let actions = self.actions(&token, &compute, &id, fetch_since, cmv)?;
             obs.servers.push(ServerObs {
+                facts: server_facts(s),
                 status: str_field(s, "status").unwrap_or("?").to_string(),
                 host_id: str_field(s, "hostId").unwrap_or_default().to_string(),
                 id,
@@ -597,7 +603,12 @@ impl OpenStack {
                     continue;
                 }
                 out.push(VolumeObs {
-                    name: str_field(v, "name").unwrap_or(&id).to_string(),
+                    name: str_field(v, "name")
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or(&id)
+                        .to_string(),
+                    status: str_field(v, "status").unwrap_or("?").to_string(),
+                    facts: volume_facts(v),
                     id,
                     attached_to,
                 });
@@ -648,6 +659,108 @@ impl OpenStack {
     }
 }
 
+/// What a server's detail says that is worth showing.
+fn server_facts(s: &Value) -> BTreeMap<String, String> {
+    let mut f = BTreeMap::new();
+    let mut put = |k: &str, v: Option<String>| {
+        if let Some(v) = v.filter(|v| !v.is_empty()) {
+            f.insert(k.to_string(), v);
+        }
+    };
+    let st = |k: &str| str_field(s, k).map(str::to_string);
+    put(
+        "flavor",
+        s["flavor"]["original_name"]
+            .as_str()
+            .or_else(|| s["flavor"]["id"].as_str())
+            .map(str::to_string),
+    );
+    put("zone", st("OS-EXT-AZ:availability_zone"));
+    put(
+        "power",
+        s["OS-EXT-STS:power_state"].as_i64().map(|p| {
+            match p {
+                0 => "no state",
+                1 => "running",
+                3 => "paused",
+                4 => "shut down",
+                6 => "crashed",
+                7 => "suspended",
+                _ => "unknown",
+            }
+            .to_string()
+        }),
+    );
+    put("task", st("OS-EXT-STS:task_state"));
+    put("vm state", st("OS-EXT-STS:vm_state"));
+    put("launched", st("OS-SRV-USG:launched_at"));
+    put("created", st("created"));
+    put("updated", st("updated"));
+    put("host id", st("hostId"));
+    put("image", s["image"]["id"].as_str().map(str::to_string));
+    put("key", st("key_name"));
+    put(
+        "locked",
+        s["locked"].as_bool().filter(|l| *l).map(|_| "yes".into()),
+    );
+    let addrs: Vec<String> = s["addresses"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(net, list)| {
+            list.as_array().into_iter().flatten().filter_map(move |a| {
+                let ip = a["addr"].as_str()?;
+                let kind = a["OS-EXT-IPS:type"].as_str().unwrap_or("");
+                Some(if kind == "floating" {
+                    format!("{ip} (floating, {net})")
+                } else {
+                    format!("{ip} ({net})")
+                })
+            })
+        })
+        .collect();
+    put("addresses", Some(addrs.join(", ")));
+    put(
+        "security groups",
+        s["security_groups"].as_array().map(|g| {
+            let mut names: Vec<&str> = g.iter().filter_map(|x| x["name"].as_str()).collect();
+            names.sort_unstable();
+            names.dedup();
+            names.join(", ")
+        }),
+    );
+    f
+}
+
+/// What a volume's detail says that is worth showing.
+fn volume_facts(v: &Value) -> BTreeMap<String, String> {
+    let mut f = BTreeMap::new();
+    let mut put = |k: &str, val: Option<String>| {
+        if let Some(val) = val.filter(|x| !x.is_empty()) {
+            f.insert(k.to_string(), val);
+        }
+    };
+    put("size", v["size"].as_u64().map(|g| format!("{g} GiB")));
+    put("type", str_field(v, "volume_type").map(str::to_string));
+    put(
+        "zone",
+        str_field(v, "availability_zone").map(str::to_string),
+    );
+    put("bootable", str_field(v, "bootable").map(str::to_string));
+    put("created", str_field(v, "created_at").map(str::to_string));
+    put("updated", str_field(v, "updated_at").map(str::to_string));
+    put(
+        "devices",
+        v["attachments"].as_array().map(|a| {
+            a.iter()
+                .filter_map(|x| x["device"].as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }),
+    );
+    f
+}
+
 fn strip_query(u: &str) -> &str {
     u.split('?').next().unwrap_or(u)
 }
@@ -678,7 +791,7 @@ impl Source for OpenStack {
             trusted: &trusted,
         };
         let (events, next) = diff(&prev, &obs, &ctx, Timestamp::now());
-        let resources = obs
+        let mut resources: Vec<ResourceRow> = obs
             .servers
             .iter()
             .map(|s| ResourceRow {
@@ -690,8 +803,22 @@ impl Source for OpenStack {
                 } else {
                     format!("host {}", &s.host_id[..s.host_id.len().min(12)])
                 },
+                kind: "server".into(),
+                facts: s.facts.clone(),
+                related: Vec::new(),
             })
             .collect();
+        for v in obs.volumes.iter().flatten() {
+            resources.push(ResourceRow {
+                id: v.id.clone(),
+                name: v.name.clone(),
+                state: v.status.clone(),
+                location: String::new(),
+                kind: "volume".into(),
+                facts: v.facts.clone(),
+                related: v.attached_to.iter().cloned().collect(),
+            });
+        }
         Ok(Poll {
             events,
             summary: Some(format!(
@@ -727,6 +854,7 @@ mod tests {
             status: status.into(),
             host_id: host.into(),
             actions,
+            facts: BTreeMap::new(),
         }
     }
 
@@ -752,6 +880,7 @@ mod tests {
                 id: "v1".into(),
                 name: "data".into(),
                 attached_to: ["s1".to_string()].into(),
+                ..Default::default()
             }]),
             snapshots: Some(vec![]),
             ..Default::default()
@@ -819,6 +948,7 @@ mod tests {
                 id: "v1".into(),
                 name: "data".into(),
                 attached_to: ["s1".to_string(), "stranger".to_string()].into(),
+                ..Default::default()
             }]),
             snapshots: Some(vec![SnapshotObs {
                 id: "snap1".into(),
