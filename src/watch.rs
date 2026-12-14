@@ -63,7 +63,7 @@ impl Watcher {
     pub fn poll_once(&mut self) -> Result<Vec<Event>> {
         let mut state = self.store.load_state()?;
         let mut status = self.store.load_status()?;
-        let expectations = self.store.load_expectations()?;
+        let windows = self.store.load_windows()?;
         let mut raw = Vec::new();
         let threshold = self.cfg.source_failure_threshold;
 
@@ -135,7 +135,7 @@ impl Watcher {
 
         let mut fresh = Vec::new();
         for ev in raw {
-            let Some(ev) = rules::apply(&self.cfg, &expectations, ev) else {
+            let Some(ev) = rules::apply(&self.cfg, &windows, ev) else {
                 continue;
             };
             if self.known.insert(ev.id.clone()) {

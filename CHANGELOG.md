@@ -2,10 +2,15 @@
 
 ## Unreleased
 
+- "Expectations" are now "maintenance windows": `maoline maintenance
+  add|list|rm` (the old `expect`, `expectations` and `unexpect` stay as hidden
+  aliases for one release), a Windows tab in the TUI, `/api/maintenance` in
+  the dashboard (`/api/expectations` still works), and the event field
+  `expected` is now `in_maintenance` (old logs still load).
 - First version: OpenStack (Nova instance actions, host moves, Cinder
   snapshots and attachments), OCI (Audit, instances, maintenance events) and
   guest checks (unclean reboots, clones, hardware changes, clock jumps).
-- Trusted identities, expectations, severity overrides and ignore rules.
+- Trusted identities, maintenance windows, severity overrides and ignore rules.
 - Notifications through ntfy, webhooks and commands.
 - CLI and TUI; NixOS and Home Manager modules.
 - Provider glyphs (Nerd Fonts: OpenStack, OCI, Wasabi, guest) in the TUI and

@@ -53,8 +53,8 @@ button, select, input { font: inherit; color: var(--fg); background: var(--card)
                         border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
 button { cursor: pointer; }
 button.primary { background: var(--red); border-color: var(--red); color: #fff; }
-form.exp { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-form.exp input { flex: 1 1 140px; }
+form.mw { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+form.mw input { flex: 1 1 140px; }
 .muted { color: var(--muted); }
 .tag { font-size: 11px; border: 1px solid var(--line); border-radius: 10px; padding: 0 6px; margin-left: 4px; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; background: var(--card);
@@ -89,7 +89,7 @@ h2 { flex-wrap: wrap; }
   header { padding: 8px 12px; }
   th, td { padding: 6px 7px; }
   .tiles { grid-template-columns: repeat(2, 1fr); gap: 8px; }
-  form.exp input, form.exp button { flex: 1 1 100%; }
+  form.mw input, form.mw button { flex: 1 1 100%; }
 }
 </style>
 </head>
@@ -131,16 +131,16 @@ h2 { flex-wrap: wrap; }
   <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
   <tbody id="events"></tbody></table>
 
-  <h2>Expectations</h2>
-  <form class="exp" id="exp-form">
+  <h2>Maintenance windows</h2>
+  <form class="mw" id="mw-form">
     <input name="duration" placeholder="for (e.g. 2h)" required>
     <input name="kinds" placeholder="kinds (e.g. instance.*, guest.reboot)">
     <input name="resource" placeholder="resource (optional)">
     <input name="reason" placeholder="reason">
-    <button class="primary">Expect</button>
+    <button class="primary">Add window</button>
   </form>
   <table><thead><tr><th>Id</th><th>Until</th><th>Matches</th><th>Reason</th><th></th></tr></thead>
-  <tbody id="exps"></tbody></table>
+  <tbody id="windows"></tbody></table>
 </div>
   <p class="muted" id="foot"></p>
 </main>
@@ -248,12 +248,12 @@ function eventRows(evs) {
   return evs.map((e) => {
     const detail = open.has(e.id) ? `<pre>${esc(JSON.stringify({
       id: e.id, kind: e.kind, resource: e.resource_id, name: e.resource_name, actor: e.actor,
-      occurred_at: e.occurred_at, observed_at: e.observed_at, expected: e.expected, details: e.details}, null, 2))}</pre>` : "";
+      occurred_at: e.occurred_at, observed_at: e.observed_at, in_maintenance: e.in_maintenance, details: e.details}, null, 2))}</pre>` : "";
     return `<tr class="ev ${e.acked ? "acked" : ""}" data-id="${esc(e.id)}">
       <td class="t" title="${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}</td>
       <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
       <td class="hide-sm"><span class="prov ${esc(srcKind(e.source))}">${ICONS[srcKind(e.source)] || ""}${esc(e.source)}</span></td>
-      <td class="what"><code>${esc(e.kind)}</code>${e.expected ? '<span class="tag">expected</span>' : ""}<br>${esc(e.summary)}${detail}</td>
+      <td class="what"><code>${esc(e.kind)}</code>${e.in_maintenance ? '<span class="tag">maintenance</span>' : ""}<br>${esc(e.summary)}${detail}</td>
       <td>${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}</td></tr>`;
   }).join("");
 }
@@ -346,11 +346,11 @@ function render() {
   const sev = $("f-sev").value, onlyOpen = $("f-open").checked;
   const evs = state.events.filter((e) => (!sev || e.severity === sev) && (!onlyOpen || !e.acked));
   $("events").innerHTML = eventRows(evs) || `<tr><td colspan="5" class="muted">Nothing to see. Suspiciously quiet.</td></tr>`;
-  $("exps").innerHTML = state.expectations.map((x) =>
+  $("windows").innerHTML = state.maintenance.map((x) =>
     `<tr><td><code>${esc(x.id)}</code></td><td class="t" title="${esc(x.until)}">${when(x.until)}</td>
      <td>${esc([x.source, x.resource, (x.kinds || []).join(", ")].filter(Boolean).join(" / ") || "everything")}</td>
-     <td>${esc(x.reason)}</td><td><button data-unexpect="${esc(x.id)}">Remove</button></td></tr>`).join("") ||
-    `<tr><td colspan="5" class="muted">Nothing expected: every event counts.</td></tr>`;
+     <td>${esc(x.reason)}</td><td><button data-rmwindow="${esc(x.id)}">Remove</button></td></tr>`).join("") ||
+    `<tr><td colspan="5" class="muted">No maintenance windows: every event counts.</td></tr>`;
   renderHosts();
   route();
   $("foot").textContent = `maoline ${state.version} · ${state.total_events} events kept · updated ${new Date().toLocaleTimeString()}`;
@@ -362,7 +362,7 @@ document.addEventListener("click", async (ev) => {
   try {
     if (b.dataset.ack) { await api("POST", "/api/ack", {ids: [b.dataset.ack]}); return load(); }
     if (b.dataset.unack) { await api("POST", "/api/unack", {ids: [b.dataset.unack]}); return load(); }
-    if (b.dataset.unexpect) { await api("DELETE", "/api/expectations/" + encodeURIComponent(b.dataset.unexpect)); return load(); }
+    if (b.dataset.rmwindow) { await api("DELETE", "/api/maintenance/" + encodeURIComponent(b.dataset.rmwindow)); return load(); }
     if (b.id === "ack-all") {
       const ids = [...document.querySelectorAll("button[data-ack]")].map((x) => x.dataset.ack);
       if (ids.length && await ask(`Acknowledge ${ids.length} event${ids.length === 1 ? "" : "s"}?`, "Acknowledge")) { await api("POST", "/api/ack", {ids}); load(); }
@@ -377,11 +377,11 @@ document.addEventListener("click", async (ev) => {
   } catch (e) { fail(e); }
 });
 
-$("exp-form").addEventListener("submit", async (ev) => {
+$("mw-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = new FormData(ev.target);
   try {
-    await api("POST", "/api/expectations", {
+    await api("POST", "/api/maintenance", {
       duration: f.get("duration"), resource: f.get("resource") || null, reason: f.get("reason") || "",
       kinds: String(f.get("kinds") || "").split(",").map((s) => s.trim()).filter(Boolean),
     });

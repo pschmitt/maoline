@@ -34,8 +34,8 @@ pub fn body(ev: &Event) -> String {
         ));
     }
     s.push_str(&format!("\ntime: {}", ev.time()));
-    if ev.expected {
-        s.push_str("\nexpected: yes (covered by an expectation)");
+    if ev.in_maintenance {
+        s.push_str("\nmaintenance: yes (covered by a maintenance window)");
     }
     s.push_str(&format!("\nevent: {}", ev.id));
     s

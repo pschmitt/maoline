@@ -4,6 +4,7 @@ mod complete;
 mod config;
 mod event;
 mod glyph;
+mod maintenance;
 mod notify;
 mod rules;
 mod sources;
@@ -22,7 +23,8 @@ use jiff::{SignedDuration, Timestamp};
 
 use config::Config;
 use event::{Event, Severity};
-use store::{Expectation, Store};
+use maintenance::MaintenanceWindow;
+use store::Store;
 
 /// Help in maoline's colours: red headings, yellow flags, cyan values.
 const STYLES: clap::builder::Styles = {
@@ -58,6 +60,44 @@ struct Cli {
     state_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Cmd>,
+}
+
+/// What a new maintenance window covers.
+#[derive(clap::Args, Debug)]
+struct AddWindow {
+    /// How long from now, e.g. 30m, 2h, 1d
+    duration: String,
+    /// Only this resource (id or name, glob allowed)
+    #[arg(short, long, add = ArgValueCandidates::new(complete::resources))]
+    resource: Option<String>,
+    /// Only this source
+    #[arg(long, add = ArgValueCandidates::new(complete::sources))]
+    source: Option<String>,
+    /// Only these kinds (glob, repeatable)
+    #[arg(short, long, add = ArgValueCandidates::new(complete::kinds))]
+    kind: Vec<String>,
+    /// Why (shown in the TUI and the event)
+    #[arg(short = 'm', long, default_value = "")]
+    reason: String,
+}
+
+#[derive(Subcommand, Debug)]
+enum MaintenanceCmd {
+    /// Announce maintenance: matching events are marked and lowered to info
+    #[command(visible_alias = "new")]
+    Add(AddWindow),
+    /// List maintenance windows
+    #[command(visible_alias = "ls")]
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a maintenance window
+    #[command(visible_aliases = ["remove", "delete"])]
+    Rm {
+        #[arg(add = ArgValueCandidates::new(complete::window_ids))]
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -115,31 +155,22 @@ enum Cmd {
         #[arg(long, conflicts_with = "ids")]
         all: bool,
     },
-    /// Announce maintenance: matching events are marked expected and lowered to info
-    Expect {
-        /// How long from now, e.g. 30m, 2h, 1d
-        duration: String,
-        /// Only this resource (id or name, glob allowed)
-        #[arg(short, long, add = ArgValueCandidates::new(complete::resources))]
-        resource: Option<String>,
-        /// Only this source
-        #[arg(long, add = ArgValueCandidates::new(complete::sources))]
-        source: Option<String>,
-        /// Only these kinds (glob, repeatable)
-        #[arg(short, long, add = ArgValueCandidates::new(complete::kinds))]
-        kind: Vec<String>,
-        /// Why (shown in the TUI and the event)
-        #[arg(short = 'm', long, default_value = "")]
-        reason: String,
-    },
-    /// List expectations
+    /// Maintenance windows: announced maintenance whose events count as info
+    #[command(subcommand)]
+    Maintenance(MaintenanceCmd),
+    /// Deprecated: use `maintenance add`
+    #[command(hide = true)]
+    Expect(AddWindow),
+    /// Deprecated: use `maintenance list`
+    #[command(hide = true)]
     Expectations {
         #[arg(long)]
         json: bool,
     },
-    /// Remove an expectation
+    /// Deprecated: use `maintenance rm`
+    #[command(hide = true)]
     Unexpect {
-        #[arg(add = ArgValueCandidates::new(complete::expectation_ids))]
+        #[arg(add = ArgValueCandidates::new(complete::window_ids))]
         id: String,
     },
     /// Show the sources, what they watch and how their last poll went
@@ -315,65 +346,20 @@ fn run() -> Result<()> {
             println!("acknowledged {n} events");
             Ok(())
         }
-        Some(Cmd::Expect {
-            duration,
-            resource,
-            source,
-            kind,
-            reason,
-        }) => {
+        Some(Cmd::Maintenance(MaintenanceCmd::Add(args))) | Some(Cmd::Expect(args)) => {
             let cfg = load_optional()?;
-            let store = open_store(cfg.as_ref())?;
-            let now = Timestamp::now();
-            let exp = Expectation {
-                id: event::event_id("expect", &now.to_string(), &reason)[..8].to_string(),
-                from: now,
-                until: now + parse_duration(&duration)?,
-                resource,
-                source,
-                kinds: kind,
-                reason,
-            };
-            println!(
-                "expecting {} until {} (id {})",
-                describe_expectation(&exp),
-                exp.until.strftime("%Y-%m-%d %H:%M:%S %Z"),
-                exp.id
-            );
-            store.add_expectation(exp)
+            add_window(&open_store(cfg.as_ref())?, args)
         }
-        Some(Cmd::Expectations { json }) => {
+        Some(Cmd::Maintenance(MaintenanceCmd::List { json }))
+        | Some(Cmd::Expectations { json }) => {
             let cfg = load_optional()?;
-            let store = open_store(cfg.as_ref())?;
-            let all = store.load_expectations()?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&all)?);
-                return Ok(());
-            }
-            let now = Timestamp::now();
-            for e in all {
-                println!(
-                    "{}  {:8}  until {}  {}  {}",
-                    e.id,
-                    if e.is_active(now) {
-                        "active"
-                    } else if e.until < now {
-                        "ended"
-                    } else {
-                        "pending"
-                    },
-                    e.until.strftime("%Y-%m-%d %H:%M"),
-                    describe_expectation(&e),
-                    e.reason
-                );
-            }
-            Ok(())
+            list_windows(&open_store(cfg.as_ref())?, json)
         }
-        Some(Cmd::Unexpect { id }) => {
+        Some(Cmd::Maintenance(MaintenanceCmd::Rm { id })) | Some(Cmd::Unexpect { id }) => {
             let cfg = load_optional()?;
             let store = open_store(cfg.as_ref())?;
-            if !store.remove_expectation(&id)? {
-                bail!("no expectation {id}");
+            if !store.remove_window(&id)? {
+                bail!("no maintenance window {id}");
             }
             Ok(())
         }
@@ -482,7 +468,53 @@ fn run() -> Result<()> {
     }
 }
 
-fn describe_expectation(e: &Expectation) -> String {
+fn add_window(store: &Store, args: AddWindow) -> Result<()> {
+    let now = Timestamp::now();
+    let win = MaintenanceWindow {
+        id: event::event_id("window", &now.to_string(), &args.reason)[..8].to_string(),
+        from: now,
+        until: now + parse_duration(&args.duration)?,
+        resource: args.resource,
+        source: args.source,
+        kinds: args.kind,
+        reason: args.reason,
+    };
+    println!(
+        "maintenance for {} until {} (id {})",
+        describe_window(&win),
+        win.until.strftime("%Y-%m-%d %H:%M:%S %Z"),
+        win.id
+    );
+    store.add_window(win)
+}
+
+fn list_windows(store: &Store, json: bool) -> Result<()> {
+    let all = store.load_windows()?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&all)?);
+        return Ok(());
+    }
+    let now = Timestamp::now();
+    for e in all {
+        println!(
+            "{}  {:8}  until {}  {}  {}",
+            e.id,
+            if e.is_active(now) {
+                "active"
+            } else if e.until < now {
+                "ended"
+            } else {
+                "pending"
+            },
+            e.until.strftime("%Y-%m-%d %H:%M"),
+            describe_window(&e),
+            e.reason
+        );
+    }
+    Ok(())
+}
+
+fn describe_window(e: &MaintenanceWindow) -> String {
     let mut parts = Vec::new();
     if !e.kinds.is_empty() {
         parts.push(e.kinds.join(","));
@@ -613,7 +645,11 @@ fn print_events(
             truncate(&format!("{}/{}", e.source, e.resource_label()), 24),
             e.kind,
             e.summary,
-            if e.expected { " (expected)" } else { "" }
+            if e.in_maintenance {
+                " (maintenance)"
+            } else {
+                ""
+            }
         );
     }
 }

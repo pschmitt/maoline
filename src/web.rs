@@ -1,6 +1,6 @@
 //! The web dashboard: a small HTTP server with one embedded page and a JSON
 //! API over the state directory. Like the TUI, it reads what the watcher
-//! records and writes acknowledgements and expectations.
+//! records and writes acknowledgements and maintenance windows.
 //!
 //! Access: with `[web.oidc]`, browsers sign in with OpenID Connect (see
 //! `oidc`); with `token_file`, scripts send `Authorization: Bearer <token>`.
@@ -21,7 +21,8 @@ use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::event::{Event, Severity};
-use crate::store::{Expectation, Store};
+use crate::maintenance::MaintenanceWindow;
+use crate::store::Store;
 
 pub mod oidc;
 use oidc::{Oidc, constant_time_eq};
@@ -249,11 +250,11 @@ impl Web {
                 self.store.unack(&r.ids)?;
                 Ok((200, json!({"ok": true})))
             }
-            (Method::Post, "/api/expectations") => {
-                let r: NewExpectation = serde_json::from_str(body)?;
+            (Method::Post, "/api/maintenance" | "/api/expectations") => {
+                let r: NewWindow = serde_json::from_str(body)?;
                 let now = Timestamp::now();
-                let exp = Expectation {
-                    id: crate::event::event_id("expect", &now.to_string(), &r.reason)[..8]
+                let win = MaintenanceWindow {
+                    id: crate::event::event_id("window", &now.to_string(), &r.reason)[..8]
                         .to_string(),
                     from: now,
                     until: now + crate::parse_duration(&r.duration)?,
@@ -266,15 +267,17 @@ impl Web {
                         format!("{} ({user})", r.reason)
                     },
                 };
-                self.store.add_expectation(exp.clone())?;
-                Ok((201, serde_json::to_value(exp)?))
+                self.store.add_window(win.clone())?;
+                Ok((201, serde_json::to_value(win)?))
             }
-            (Method::Delete, p) if p.starts_with("/api/expectations/") => {
-                let id = &p["/api/expectations/".len()..];
-                if self.store.remove_expectation(id)? {
+            (Method::Delete, p)
+                if p.starts_with("/api/maintenance/") || p.starts_with("/api/expectations/") =>
+            {
+                let id = p.rsplit('/').next().unwrap_or_default();
+                if self.store.remove_window(id)? {
                     Ok((200, json!({"ok": true})))
                 } else {
-                    Ok((404, json!({"error": "no such expectation"})))
+                    Ok((404, json!({"error": "no such maintenance window"})))
                 }
             }
             _ => Ok((404, json!({"error": "not found"}))),
@@ -301,6 +304,7 @@ impl Web {
                 v
             })
             .collect();
+        let windows = self.store.load_windows()?;
         Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "now": Timestamp::now(),
@@ -311,7 +315,8 @@ impl Web {
             },
             "total_events": events.len(),
             "sources": self.store.load_status()?,
-            "expectations": self.store.load_expectations()?,
+            "maintenance": windows,
+            "expectations": windows,
             "events": shown,
         }))
     }
@@ -323,7 +328,7 @@ struct Ids {
 }
 
 #[derive(Deserialize)]
-struct NewExpectation {
+struct NewWindow {
     duration: String,
     #[serde(default)]
     resource: Option<String>,
@@ -479,12 +484,12 @@ mod tests {
         let created = request(
             addr,
             &format!(
-                "POST /api/expectations HTTP/1.0\r\nAuthorization: Bearer s3cret\r\nX-Maoline: 1\r\nContent-Length: {}\r\n\r\n{exp}",
+                "POST /api/maintenance HTTP/1.0\r\nAuthorization: Bearer s3cret\r\nX-Maoline: 1\r\nContent-Length: {}\r\n\r\n{exp}",
                 exp.len()
             ),
         );
         assert!(created.contains("201"), "{created}");
-        assert_eq!(store.load_expectations().unwrap().len(), 1);
+        assert_eq!(store.load_windows().unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

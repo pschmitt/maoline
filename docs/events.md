@@ -16,7 +16,7 @@ the actor if known, a one-line summary and the raw provider data
   "resource_name": "web-01",
   "actor": "a9f0…",
   "trusted_actor": false,
-  "expected": false,
+  "in_maintenance": false,
   "summary": "live-migration on web-01 from another project (likely the operator) (a9f0…)",
   "details": { "action": "live-migration", "foreign_project": true, "instance_action": { } }
 }
@@ -26,7 +26,7 @@ the actor if known, a one-line summary and the raw provider data
 
 - **critical**: something copied, moved or reset your VM, and you did not.
 - **warning**: something changed that you did not do.
-- **info**: something changed that you did, or announced (`expected`).
+- **info**: something changed that you did, or announced (`in_maintenance`).
 
 Change them per kind with `[severity]` and drop kinds with `ignore`; see
 [configuration](configuration.md).

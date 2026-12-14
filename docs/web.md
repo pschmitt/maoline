@@ -1,8 +1,8 @@
 # Web dashboard
 
 The dashboard shows the watched hosts, the sources, the events and the
-expectations, like the TUI, and lets you acknowledge events and add or remove
-expectations. It reads and writes the same state directory as the watcher.
+maintenance windows, like the TUI, and lets you acknowledge events and add or
+remove maintenance windows. It reads and writes the same state directory as the watcher.
 
 Each host has its own page (`#host=<source>/<id>`): what the provider says
 about it (flavor or shape, zone, addresses, the hypervisor host id, launch
@@ -103,11 +103,11 @@ sets a strict Content Security Policy and refuses to be framed.
 
 | Request | Does |
 |---|---|
-| `GET /api/state?limit=500` | counts, sources, expectations, the newest events |
+| `GET /api/state?limit=500` | counts, sources, maintenance windows, the newest events |
 | `POST /api/ack` `{"ids": [...]}` | acknowledge events |
 | `POST /api/unack` `{"ids": [...]}` | reopen events |
-| `POST /api/expectations` `{"duration": "2h", "kinds": [...], "resource": ..., "source": ..., "reason": ...}` | add an expectation |
-| `DELETE /api/expectations/<id>` | remove one |
+| `POST /api/maintenance` `{"duration": "2h", "kinds": [...], "resource": ..., "source": ..., "reason": ...}` | add a maintenance window |
+| `DELETE /api/maintenance/<id>` | remove one (`/api/expectations` still works as an alias) |
 
 ```sh
 curl -s -H "Authorization: Bearer $(cat token)" https://maoline.example.com/api/state | jq .open

@@ -71,9 +71,10 @@ pub struct Event {
     /// Whether the actor is one of the configured trusted identities.
     #[serde(default)]
     pub trusted_actor: bool,
-    /// Whether an expectation (`maoline expect`) covered it.
-    #[serde(default)]
-    pub expected: bool,
+    /// Whether a maintenance window (`maoline maintenance add`) covered it.
+    /// Logs written before the rename call it `expected`.
+    #[serde(default, alias = "expected")]
+    pub in_maintenance: bool,
     pub summary: String,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub details: serde_json::Value,
@@ -94,7 +95,7 @@ impl Event {
             resource_name: None,
             actor: None,
             trusted_actor: false,
-            expected: false,
+            in_maintenance: false,
             summary,
             details: serde_json::Value::Null,
         }
@@ -184,5 +185,16 @@ mod tests {
         assert!(parse_time("2026-01-02T03:04:05.123456").is_some());
         assert!(parse_time("2026-01-02T03:04:05+00:00").is_some());
         assert!(parse_time("yesterday").is_none());
+    }
+
+    #[test]
+    fn old_expected_field_still_parses() {
+        let ev = Event::new("s", "k", Severity::Info, "1", "x".into());
+        let mut v = serde_json::to_value(&ev).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        obj.remove("in_maintenance");
+        obj.insert("expected".into(), true.into());
+        let old: Event = serde_json::from_value(v).unwrap();
+        assert!(old.in_maintenance);
     }
 }

@@ -1,13 +1,13 @@
 //! What happens to an event between its source and the log: ignore rules,
-//! severity overrides and expectations.
+//! severity overrides and maintenance windows.
 
 use crate::config::Config;
 use crate::event::{Event, Severity};
-use crate::store::Expectation;
+use crate::maintenance::MaintenanceWindow;
 
-/// Apply the configuration and the active expectations. Returns `None` for
+/// Apply the configuration and the active maintenance windows. Returns `None` for
 /// an ignored event.
-pub fn apply(cfg: &Config, expectations: &[Expectation], mut ev: Event) -> Option<Event> {
+pub fn apply(cfg: &Config, windows: &[MaintenanceWindow], mut ev: Event) -> Option<Event> {
     if cfg
         .ignore
         .iter()
@@ -18,8 +18,8 @@ pub fn apply(cfg: &Config, expectations: &[Expectation], mut ev: Event) -> Optio
     if let Some(sev) = severity_override(cfg, &ev.kind) {
         ev.severity = sev;
     }
-    if expectations.iter().any(|x| x.matches(&ev)) {
-        ev.expected = true;
+    if windows.iter().any(|x| x.matches(&ev)) {
+        ev.in_maintenance = true;
         ev.severity = Severity::Info;
     }
     Some(ev)
@@ -43,7 +43,7 @@ mod tests {
     use jiff::{SignedDuration, Timestamp};
 
     #[test]
-    fn overrides_ignores_and_expectations() {
+    fn overrides_ignores_and_windows() {
         let cfg = Config::parse(
             r#"
 ignore = ["instance.new"]
@@ -64,7 +64,7 @@ ignore = ["instance.new"]
             Severity::Warning
         );
         let now = Timestamp::now();
-        let exp = Expectation {
+        let exp = MaintenanceWindow {
             id: "x".into(),
             from: now - SignedDuration::from_mins(1),
             until: now + SignedDuration::from_mins(1),
@@ -74,7 +74,7 @@ ignore = ["instance.new"]
             reason: "maintenance".into(),
         };
         let e = apply(&cfg, &[exp], ev("guest.reboot")).unwrap();
-        assert!(e.expected);
+        assert!(e.in_maintenance);
         assert_eq!(e.severity, Severity::Info);
     }
 }

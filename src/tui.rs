@@ -1,6 +1,6 @@
-//! The terminal UI: events, resources and expectations. It reads the state
+//! The terminal UI: events, resources and maintenance windows. It reads the state
 //! directory (refreshing it every two seconds) and writes acknowledgements
-//! and expectations; the watcher does the polling.
+//! and maintenance windows; the watcher does the polling.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -21,22 +21,23 @@ use ratatui::{DefaultTerminal, Frame};
 
 use crate::event::{Event, Severity};
 use crate::glyph;
-use crate::store::{Expectation, SourceStatus, Store};
+use crate::maintenance::MaintenanceWindow;
+use crate::store::{SourceStatus, Store};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Events,
     Resources,
-    Expectations,
+    Windows,
 }
 
-const TABS: [Tab; 3] = [Tab::Events, Tab::Resources, Tab::Expectations];
+const TABS: [Tab; 3] = [Tab::Events, Tab::Resources, Tab::Windows];
 
 enum Mode {
     Normal,
     Detail { scroll: u16 },
     Search(String),
-    NewExpectation(String),
+    NewWindow(String),
     Help,
 }
 
@@ -47,7 +48,7 @@ struct App {
     events: Vec<Event>,
     acks: BTreeSet<String>,
     status: BTreeMap<String, SourceStatus>,
-    expectations: Vec<Expectation>,
+    windows: Vec<MaintenanceWindow>,
     min_severity: Severity,
     show_acked: bool,
     filter: String,
@@ -68,7 +69,7 @@ impl App {
             events: Vec::new(),
             acks: BTreeSet::new(),
             status: BTreeMap::new(),
-            expectations: Vec::new(),
+            windows: Vec::new(),
             min_severity: Severity::Info,
             show_acked: false,
             filter: String::new(),
@@ -90,7 +91,7 @@ impl App {
             self.events = ev;
             self.acks = self.store.load_acks()?;
             self.status = self.store.load_status()?;
-            self.expectations = self.store.load_expectations()?;
+            self.windows = self.store.load_windows()?;
             Ok(())
         })();
         if let Err(e) = res {
@@ -135,7 +136,7 @@ impl App {
         match self.tab {
             Tab::Events => self.visible_events().len(),
             Tab::Resources => self.resource_rows().len(),
-            Tab::Expectations => self.expectations.len(),
+            Tab::Windows => self.windows.len(),
         }
     }
 
@@ -252,12 +253,12 @@ impl App {
                 self.clamp_selection();
                 return false;
             }
-            Mode::NewExpectation(buf) => {
+            Mode::NewWindow(buf) => {
                 match k.code {
                     KeyCode::Enter => {
                         let input = buf.clone();
                         self.mode = Mode::Normal;
-                        self.create_expectation(&input);
+                        self.create_window(&input);
                     }
                     KeyCode::Esc => self.mode = Mode::Normal,
                     KeyCode::Backspace => {
@@ -277,7 +278,7 @@ impl App {
             KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => self.switch_tab(-1),
             KeyCode::Char('1') => self.set_tab(Tab::Events),
             KeyCode::Char('2') => self.set_tab(Tab::Resources),
-            KeyCode::Char('3') => self.set_tab(Tab::Expectations),
+            KeyCode::Char('3') => self.set_tab(Tab::Windows),
             KeyCode::Down | KeyCode::Char('j') => self.move_by(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
             KeyCode::PageDown => self.move_by(20),
@@ -291,17 +292,17 @@ impl App {
                 self.reload();
                 self.flash("reloaded".into());
             }
-            KeyCode::Char('n') => self.mode = Mode::NewExpectation(String::new()),
+            KeyCode::Char('n') => self.mode = Mode::NewWindow(String::new()),
             _ if self.tab == Tab::Events => self.events_key(k),
-            KeyCode::Char('d') | KeyCode::Delete if self.tab == Tab::Expectations => {
+            KeyCode::Char('d') | KeyCode::Delete if self.tab == Tab::Windows => {
                 if let Some(e) = self
                     .table
                     .selected()
-                    .and_then(|i| self.expectations.get(i))
+                    .and_then(|i| self.windows.get(i))
                     .cloned()
                 {
-                    match self.store.remove_expectation(&e.id) {
-                        Ok(_) => self.flash(format!("removed expectation {}", e.id)),
+                    match self.store.remove_window(&e.id) {
+                        Ok(_) => self.flash(format!("removed maintenance window {}", e.id)),
                         Err(err) => self.flash(format!("{err:#}")),
                     }
                     self.reload();
@@ -370,7 +371,7 @@ impl App {
     }
 
     /// Input: `DURATION [resource=GLOB] [kind=GLOB] [reason...]`.
-    fn create_expectation(&mut self, input: &str) {
+    fn create_window(&mut self, input: &str) {
         let mut words = input.split_whitespace();
         let Some(dur) = words.next() else { return };
         let d = match crate::parse_duration(dur) {
@@ -391,8 +392,8 @@ impl App {
         }
         let now = Timestamp::now();
         let reason = reason.join(" ");
-        let exp = Expectation {
-            id: crate::event::event_id("expect", &now.to_string(), &reason)[..8].to_string(),
+        let exp = MaintenanceWindow {
+            id: crate::event::event_id("window", &now.to_string(), &reason)[..8].to_string(),
             from: now,
             until: now + d,
             resource,
@@ -400,8 +401,8 @@ impl App {
             kinds,
             reason,
         };
-        match self.store.add_expectation(exp) {
-            Ok(()) => self.flash(format!("expecting events for {dur}")),
+        match self.store.add_window(exp) {
+            Ok(()) => self.flash(format!("maintenance window for {dur}")),
             Err(e) => self.flash(format!("{e:#}")),
         }
         self.reload();
@@ -542,7 +543,7 @@ fn draw(f: &mut Frame, app: &mut App) {
     .areas(f.area());
 
     draw_header(f, app, header);
-    let titles: Vec<Line> = ["1 Events", "2 Resources", "3 Expectations"]
+    let titles: Vec<Line> = ["1 Events", "2 Resources", "3 Windows"]
         .iter()
         .map(|t| Line::from(*t))
         .collect();
@@ -571,7 +572,7 @@ fn draw(f: &mut Frame, app: &mut App) {
     match app.tab {
         Tab::Events => draw_events(f, app, body),
         Tab::Resources => draw_resources(f, app, body),
-        Tab::Expectations => draw_expectations(f, app, body),
+        Tab::Windows => draw_windows(f, app, body),
     }
     draw_footer(f, app, footer);
 
@@ -669,7 +670,11 @@ fn draw_events(f: &mut Frame, app: &mut App, area: Rect) {
                 Cell::from(Line::from(vec![
                     Span::raw(e.summary.clone()),
                     Span::styled(
-                        if e.expected { "  [expected]" } else { "" },
+                        if e.in_maintenance {
+                            "  [maintenance]"
+                        } else {
+                            ""
+                        },
                         Style::new().fg(Color::Yellow),
                     ),
                     if acked {
@@ -784,10 +789,10 @@ fn draw_resources(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_stateful_widget(table, resources, &mut app.table);
 }
 
-fn draw_expectations(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_windows(f: &mut Frame, app: &mut App, area: Rect) {
     let now = Timestamp::now();
     let rows: Vec<Row> = app
-        .expectations
+        .windows
         .iter()
         .map(|e| {
             let (state, style) = if e.is_active(now) {
@@ -824,7 +829,7 @@ fn draw_expectations(f: &mut Frame, app: &mut App, area: Rect) {
         ],
     )
     .header(Row::new(["id", "state", "until", "resource", "kinds", "reason"]).style(header_style()))
-    .block(frame(" expectations (n: new, d: delete) ".into()))
+    .block(frame(" maintenance windows (n: new, d: delete) ".into()))
     .row_highlight_style(select_style());
     app.table_area = area;
     f.render_stateful_widget(table, area, &mut app.table);
@@ -850,9 +855,9 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             Span::raw(format!(" {buf}")),
             Span::styled("▏", Style::new().fg(ACCENT)),
         ]),
-        Mode::NewExpectation(buf) => Line::from(vec![
+        Mode::NewWindow(buf) => Line::from(vec![
             Span::styled(
-                " expect for ",
+                " maintenance for ",
                 Style::new().fg(Color::Black).bg(ACCENT).bold(),
             ),
             Span::raw(format!(" {buf}")),
@@ -876,7 +881,7 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
                 ("s", "severity"),
                 ("u", "open only"),
                 ("/", "search"),
-                ("n", "expect"),
+                ("n", "new window"),
             ]),
         },
     };
@@ -922,7 +927,14 @@ fn draw_detail(
             "severity",
             vec![
                 Span::styled(sev_label(ev.severity), sev_style(ev.severity)),
-                Span::styled(if ev.expected { " (expected)" } else { "" }, dim()),
+                Span::styled(
+                    if ev.in_maintenance {
+                        " (maintenance)"
+                    } else {
+                        ""
+                    },
+                    dim(),
+                ),
             ],
         ),
         field("source", source),
@@ -983,10 +995,7 @@ fn draw_detail(
 fn draw_help(f: &mut Frame) {
     let area = centered(f.area(), 70, 27);
     let keys: [(&str, &str); 14] = [
-        (
-            "tab, h/l, 1-3",
-            "switch between Events, Resources, Expectations",
-        ),
+        ("tab, h/l, 1-3", "switch between Events, Resources, Windows"),
         ("j/k, ↑/↓", "move; g/G first/last; PgUp/PgDn"),
         ("enter", "event details (raw provider data)"),
         ("a", "acknowledge / reopen the event"),
@@ -994,9 +1003,9 @@ fn draw_help(f: &mut Frame) {
         ("s", "cycle the minimum severity"),
         ("u", "toggle open only (the default) / all events"),
         ("/", "search; c clears every filter"),
-        ("n", "new expectation: DURATION [resource=GLOB]"),
+        ("n", "new maintenance window: DURATION [resource=GLOB]"),
         ("", "[kind=GLOB] [reason], e.g. 2h kind=guest.* reboot"),
-        ("d", "delete the selected expectation"),
+        ("d", "delete the selected maintenance window"),
         ("r", "reload now (it reloads every 2 seconds)"),
         ("mouse", "click a tab or a row, click the selected event to"),
         ("", "open it; the wheel scrolls; a click closes popups"),
@@ -1101,8 +1110,8 @@ mod tests {
         }
         term.draw(|f| draw(f, &mut app)).unwrap();
         app.key(KeyEvent::from(KeyCode::Enter));
-        assert_eq!(app.expectations.len(), 1);
-        assert_eq!(app.expectations[0].kinds, vec!["guest.*".to_string()]);
+        assert_eq!(app.windows.len(), 1);
+        assert_eq!(app.windows[0].kinds, vec!["guest.*".to_string()]);
         // A tiny terminal must not panic.
         let mut small = Terminal::new(TestBackend::new(20, 5)).unwrap();
         small.draw(|f| draw(f, &mut app)).unwrap();

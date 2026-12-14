@@ -38,13 +38,13 @@ It cannot prove that a determined provider did nothing; see the
   another VM (a clone or restored snapshot), different hardware after a
   reboot, and wall clock jumps of a paused or migrated VM. See
   [guest checks](docs/guest.md).
-- **Trust and expectations**: actions by your own users are info only;
-  `maoline expect 2h` marks announced maintenance as expected. See
-  [expectations](docs/expectations.md).
+- **Trust and maintenance windows**: actions by your own users are info only;
+  `maoline maintenance add 2h` marks announced maintenance. See
+  [maintenance windows](docs/maintenance-windows.md).
 - **Notifications**: ntfy, a JSON webhook or a command, each with its own
   minimum severity. See [notifications](docs/notifications.md).
 - **CLI and TUI**: list, inspect and acknowledge events; the TUI shows
-  events, watched resources and expectations. See [usage](docs/usage.md).
+  events, watched resources and maintenance windows. See [usage](docs/usage.md).
 - **Web dashboard**: the same in a browser, plus a page per host (facts,
   volumes, moves, its events), with OpenID Connect sign-in
   (PKCE, verified ID tokens, group checks) or a bearer token. See
@@ -69,7 +69,7 @@ maoline config check                                     # validate it
 maoline check            # first poll: records a baseline, reports nothing
 maoline watch            # poll every 5 minutes, notify new events
 maoline                  # the TUI
-maoline expect 1h -m "kernel upgrade"   # announce your own maintenance
+maoline maintenance add 1h -m "kernel upgrade"   # announce your own maintenance
 ```
 
 Run `maoline watch` as a service; [usage](docs/usage.md) has the details.
@@ -86,7 +86,7 @@ Run `maoline watch` as a service; [usage](docs/usage.md) has the details.
 | [OCI](docs/oci.md) | API keys, IAM policy, compartments, audit noise |
 | [Guest checks](docs/guest.md) | Reboots, clones, hardware and clock checks inside the VM |
 | [Events](docs/events.md) | Every event kind and its severity |
-| [Expectations](docs/expectations.md) | Announcing maintenance, trusted users |
+| [Maintenance windows](docs/maintenance-windows.md) | Announcing maintenance, trusted users |
 | [Notifications](docs/notifications.md) | ntfy, webhooks and commands |
 | [Nix](docs/nix.md) | Flake package, NixOS and Home Manager modules |
 | [Development](docs/development.md) | Building, testing, layout |

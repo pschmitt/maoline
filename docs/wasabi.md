@@ -7,7 +7,7 @@ Wasabi keeps no audit log that a tenant can read. maoline therefore
 compares what it sees from one poll to the next: it notices that a
 bucket lost its versioning or half its data, or that an access key
 appeared, but not who did it. Announce your own changes with
-`maoline expect` (see [expectations](expectations.md)).
+`maoline maintenance add` (see [maintenance windows](maintenance-windows.md)).
 
 ## Credentials
 
@@ -94,7 +94,7 @@ buckets with more than `max_objects` (1,000,000) objects are not counted.
 Turn counting off with `usage = false`.
 
 Pruning a backup repository shrinks its bucket on purpose. Raise
-`shrink_percent`, or announce the prune with `maoline expect`.
+`shrink_percent`, or announce the prune with `maoline maintenance add`.
 
 ## Buckets
 

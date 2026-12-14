@@ -1,5 +1,5 @@
 //! Dynamic shell completions: the shell asks maoline itself (`COMPLETE=zsh
-//! maoline -- ...`), so event ids, expectation ids, sources and kinds come
+//! maoline -- ...`), so event ids, maintenance window ids, sources and kinds come
 //! from the state directory. They read the state directory that
 //! `MAOLINE_STATE_DIR` or the configuration names, and stay silent when there
 //! is none.
@@ -56,10 +56,10 @@ pub fn open_event_ids() -> Vec<CompletionCandidate> {
     events(true)
 }
 
-/// Expectation ids with what they cover, for `unexpect`.
-pub fn expectation_ids() -> Vec<CompletionCandidate> {
+/// Maintenance window ids with what they cover, for `maintenance rm`.
+pub fn window_ids() -> Vec<CompletionCandidate> {
     store()
-        .and_then(|s| s.load_expectations().ok())
+        .and_then(|s| s.load_windows().ok())
         .unwrap_or_default()
         .into_iter()
         .map(|e| {
@@ -90,7 +90,7 @@ pub fn sources() -> Vec<CompletionCandidate> {
         .collect()
 }
 
-/// Event kinds seen so far, for `expect --kind`.
+/// Event kinds seen so far, for `maintenance add --kind`.
 pub fn kinds() -> Vec<CompletionCandidate> {
     let kinds: BTreeSet<String> = store()
         .and_then(|s| s.load_events().ok())
@@ -101,7 +101,7 @@ pub fn kinds() -> Vec<CompletionCandidate> {
     kinds.into_iter().map(CompletionCandidate::new).collect()
 }
 
-/// Resource names and ids the sources watch, for `expect --resource`.
+/// Resource names and ids the sources watch, for `maintenance add --resource`.
 pub fn resources() -> Vec<CompletionCandidate> {
     store()
         .and_then(|s| s.load_status().ok())

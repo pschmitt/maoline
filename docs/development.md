@@ -16,9 +16,9 @@ nix flake check
 | `src/main.rs` | The CLI (clap) |
 | `src/config.rs` | The configuration file |
 | `src/event.rs` | Events, severities, ids |
-| `src/store.rs` | The state directory: state, status, events, acks, expectations |
+| `src/store.rs` | The state directory: state, status, events, acks, maintenance windows |
 | `src/watch.rs` | The poll loop |
-| `src/rules.rs` | Ignore rules, severity overrides, expectations |
+| `src/rules.rs` | Ignore rules, severity overrides, maintenance windows |
 | `src/notify.rs` | ntfy, webhooks, commands |
 | `src/sources/openstack/` | Keystone, Nova, Cinder |
 | `src/sources/oci/` | OCI config, request signing, Compute, Audit |

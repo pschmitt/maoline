@@ -26,13 +26,13 @@ with the same `--state-dir`, to see its events.
 | `maoline events` | List events (`-n`, `--since 24h`, `-s warning`, `-u`, `--source`, `-k 'guest.*'`, `--json`) |
 | `maoline show ID` | One event with the raw provider data |
 | `maoline ack ID...` | Acknowledge events (`--all` for every one) |
-| `maoline expect 2h` | Announce maintenance, see [expectations](expectations.md) |
-| `maoline expectations` | List expectations |
-| `maoline unexpect ID` | Remove an expectation |
+| `maoline maintenance add 2h` | Announce maintenance, see [maintenance windows](maintenance-windows.md) |
+| `maoline maintenance list` | List maintenance windows |
+| `maoline maintenance rm ID` | Remove a maintenance window |
 | `maoline notify-test` | Send a test event through every notifier |
 | `maoline config check` | Validate the configuration |
 | `maoline config example` | Print an example configuration |
-| `maoline completions SHELL` | Shell completion script (bash, zsh, fish, elvish, powershell); it asks maoline as you type, so event ids, expectation ids, sources, kinds and resources complete from the state directory |
+| `maoline completions SHELL` | Shell completion script (bash, zsh, fish, elvish, powershell); it asks maoline as you type, so event ids, maintenance window ids, sources, kinds and resources complete from the state directory |
 
 Event ids are 16 hex digits; any unique prefix works. `maoline events`
 marks open (unacknowledged) events with `*`.
@@ -55,7 +55,7 @@ that its credentials work.
   resets the filters.
 - **Resources**: every source with its last poll, and the servers and
   instances it watches with their state and host.
-- **Expectations**: `n` adds one (`2h resource=web-* kind=guest.* reason`),
+- **Windows**: `n` adds a maintenance window (`2h resource=web-* kind=guest.* reason`),
   `d` deletes the selected one.
 
 `?` shows every key. The TUI reloads the state every two seconds; it does
