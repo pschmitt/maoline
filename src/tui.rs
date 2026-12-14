@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use jiff::Timestamp;
 use ratatui::crossterm::event::{
-    self, Event as CEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    self, DisableMouseCapture, EnableMouseCapture, Event as CEvent, KeyCode, KeyEvent,
+    KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -52,6 +53,9 @@ struct App {
     table: TableState,
     message: Option<(String, Instant)>,
     loaded: Instant,
+    /// Where the last frame drew the table and the tab titles, for clicks.
+    table_area: Rect,
+    tab_spans: Vec<(u16, u16, u16, Tab)>,
 }
 
 impl App {
@@ -69,6 +73,8 @@ impl App {
             filter: String::new(),
             table: TableState::default(),
             message: None,
+            table_area: Rect::default(),
+            tab_spans: Vec::new(),
             loaded: Instant::now(),
         };
         app.reload();
@@ -159,6 +165,53 @@ impl App {
     }
 
     /// Returns true to quit.
+    /// Handle a mouse event: the wheel scrolls, a click picks a tab or a
+    /// row, a click on the selected event opens it, and a click anywhere
+    /// closes the detail and help popups.
+    fn mouse(&mut self, m: MouseEvent) {
+        match (&mut self.mode, m.kind) {
+            (Mode::Detail { scroll }, MouseEventKind::ScrollDown) => *scroll += 3,
+            (Mode::Detail { scroll }, MouseEventKind::ScrollUp) => {
+                *scroll = scroll.saturating_sub(3);
+            }
+            (Mode::Detail { .. } | Mode::Help, MouseEventKind::Down(MouseButton::Left)) => {
+                self.mode = Mode::Normal;
+            }
+            (Mode::Normal, MouseEventKind::ScrollDown) => self.move_by(3),
+            (Mode::Normal, MouseEventKind::ScrollUp) => self.move_by(-3),
+            (Mode::Normal, MouseEventKind::Down(MouseButton::Left)) => {
+                self.click(m.column, m.row);
+            }
+            _ => {}
+        }
+    }
+
+    fn click(&mut self, x: u16, y: u16) {
+        if let Some(&(_, _, _, tab)) = self
+            .tab_spans
+            .iter()
+            .find(|(ty, x0, x1, _)| y == *ty && (*x0..*x1).contains(&x))
+        {
+            self.set_tab(tab);
+            return;
+        }
+        // The tables have a top border and a header row above the data.
+        let a = self.table_area;
+        let first = a.y + 2;
+        if x < a.x || x >= a.x + a.width || y < first || y >= a.y + a.height {
+            return;
+        }
+        let i = usize::from(y - first) + self.table.offset();
+        if i >= self.row_count() {
+            return;
+        }
+        if self.table.selected() == Some(i) && self.tab == Tab::Events {
+            self.key(KeyEvent::from(KeyCode::Enter));
+        } else {
+            self.table.select(Some(i));
+        }
+    }
+
     fn key(&mut self, k: KeyEvent) -> bool {
         if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
             return true;
@@ -367,7 +420,9 @@ impl App {
 
 pub fn run(store: Store) -> Result<()> {
     let mut terminal = ratatui::init();
+    ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture)?;
     let res = main_loop(&mut terminal, App::new(store));
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     res
 }
@@ -375,12 +430,12 @@ pub fn run(store: Store) -> Result<()> {
 fn main_loop(terminal: &mut DefaultTerminal, mut app: App) -> Result<()> {
     loop {
         terminal.draw(|f| draw(f, &mut app))?;
-        if event::poll(Duration::from_millis(500))?
-            && let CEvent::Key(k) = event::read()?
-            && k.kind == KeyEventKind::Press
-            && app.key(k)
-        {
-            return Ok(());
+        if event::poll(Duration::from_millis(500))? {
+            match event::read()? {
+                CEvent::Key(k) if k.kind == KeyEventKind::Press && app.key(k) => return Ok(()),
+                CEvent::Mouse(m) => app.mouse(m),
+                _ => {}
+            }
         }
         if app.loaded.elapsed() > Duration::from_secs(2) {
             app.reload();
@@ -410,6 +465,19 @@ fn draw(f: &mut Frame, app: &mut App) {
     let titles: Vec<Line> = ["1 Events", "2 Resources", "3 Expectations"]
         .iter()
         .map(|t| Line::from(*t))
+        .collect();
+    // Tabs pads each title with a space on both sides and puts a one-column
+    // divider between them.
+    let mut x = tabs.x;
+    app.tab_spans = titles
+        .iter()
+        .zip(TABS)
+        .map(|(t, tab)| {
+            let end = x + t.width() as u16 + 2;
+            let span = (tabs.y, x, end, tab);
+            x = end + 1;
+            span
+        })
         .collect();
     let idx = TABS.iter().position(|t| *t == app.tab).unwrap_or(0);
     f.render_widget(
@@ -505,17 +573,25 @@ fn draw_events(f: &mut Frame, app: &mut App, area: Rect) {
                 style = style.add_modifier(Modifier::DIM);
             }
             Row::new(vec![
-                Cell::from(if acked { " " } else { "●" }).style(sev_style(e.severity)),
+                if acked {
+                    Cell::from("✓").style(Style::new().fg(Color::Green))
+                } else {
+                    Cell::from("●").style(sev_style(e.severity))
+                },
                 Cell::from(e.time().strftime("%m-%d %H:%M").to_string()),
                 Cell::from(e.severity.as_str()).style(sev_style(e.severity)),
                 Cell::from(e.source.clone()),
                 Cell::from(e.resource_label().to_string()),
                 Cell::from(e.kind.clone()),
-                Cell::from(format!(
-                    "{}{}",
-                    e.summary,
-                    if e.expected { "  [expected]" } else { "" }
-                )),
+                Cell::from(Line::from(vec![
+                    Span::raw(e.summary.clone()),
+                    Span::raw(if e.expected { "  [expected]" } else { "" }),
+                    if acked {
+                        Span::styled("  ✓ acked", Style::new().fg(Color::Green))
+                    } else {
+                        Span::raw("")
+                    },
+                ])),
             ])
             .style(style)
         })
@@ -527,7 +603,8 @@ fn draw_events(f: &mut Frame, app: &mut App, area: Rect) {
     if !app.filter.is_empty() {
         title.push_str(&format!(", matching {:?}", app.filter));
     }
-    title.push_str(&format!(" ({}) ", visible.len()));
+    let open = visible.iter().filter(|e| !app.acks.contains(&e.id)).count();
+    title.push_str(&format!(" ({open} open, {} acked) ", visible.len() - open));
     let table = Table::new(
         rows,
         [
@@ -548,6 +625,7 @@ fn draw_events(f: &mut Frame, app: &mut App, area: Rect) {
     )
     .block(Block::new().borders(Borders::TOP).title(title))
     .row_highlight_style(Style::new().bg(Color::Rgb(60, 20, 20)));
+    app.table_area = area;
     f.render_stateful_widget(table, area, &mut app.table);
 }
 
@@ -613,6 +691,7 @@ fn draw_resources(f: &mut Frame, app: &mut App, area: Rect) {
             .title(" watched resources "),
     )
     .row_highlight_style(Style::new().bg(Color::Rgb(60, 20, 20)));
+    app.table_area = resources;
     f.render_stateful_widget(table, resources, &mut app.table);
 }
 
@@ -664,6 +743,7 @@ fn draw_expectations(f: &mut Frame, app: &mut App, area: Rect) {
             .title(" expectations (n: new, d: delete) "),
     )
     .row_highlight_style(Style::new().bg(Color::Rgb(60, 20, 20)));
+    app.table_area = area;
     f.render_stateful_widget(table, area, &mut app.table);
 }
 
@@ -754,7 +834,7 @@ fn draw_detail(f: &mut Frame, ev: &Event, acked: bool, scroll: u16) {
 }
 
 fn draw_help(f: &mut Frame) {
-    let area = centered(f.area(), 70, 24);
+    let area = centered(f.area(), 70, 26);
     let text = "\
  tab, h/l, 1-3   switch between Events, Resources, Expectations
  j/k, ↑/↓        move; g/G first/last; PgUp/PgDn
@@ -768,6 +848,8 @@ fn draw_help(f: &mut Frame) {
                  [kind=GLOB] [reason], e.g. 2h kind=guest.* reboot
  d               delete the selected expectation
  r               reload now (it reloads every 2 seconds)
+ mouse           click a tab or a row, click the selected event to
+                 open it; the wheel scrolls; a click closes popups
  q, esc          quit
 
  The TUI only reads what `maoline watch` records; it does not
@@ -851,6 +933,55 @@ mod tests {
         // A tiny terminal must not panic.
         let mut small = Terminal::new(TestBackend::new(20, 5)).unwrap();
         small.draw(|f| draw(f, &mut app)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn mouse_at(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn mouse_and_acked_marker() {
+        let dir = std::env::temp_dir().join(format!("maoline-tui-mouse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        store
+            .append_events(&[
+                Event::new("prod", "a.one", Severity::Warning, "1", "first".into()),
+                Event::new("prod", "a.two", Severity::Warning, "2", "second".into()),
+            ])
+            .unwrap();
+        let mut app = App::new(store);
+        let mut term = Terminal::new(TestBackend::new(140, 30)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let click = MouseEventKind::Down(MouseButton::Left);
+
+        // Body starts at row 2: border, header, then the rows.
+        app.mouse(mouse_at(click, 10, 5));
+        assert_eq!(app.table.selected(), Some(1));
+        app.mouse(mouse_at(click, 10, 5));
+        assert!(matches!(app.mode, Mode::Detail { .. }));
+        app.mouse(mouse_at(MouseEventKind::ScrollDown, 10, 5));
+        assert!(matches!(app.mode, Mode::Detail { scroll: 3 }));
+        app.mouse(mouse_at(click, 0, 0));
+        assert!(matches!(app.mode, Mode::Normal));
+        app.mouse(mouse_at(MouseEventKind::ScrollUp, 10, 5));
+        assert_eq!(app.table.selected(), Some(0));
+
+        app.key(KeyEvent::from(KeyCode::Char('a')));
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let text = buffer_text(&term);
+        assert!(text.contains("✓ acked"), "{text}");
+        assert!(text.contains("1 open, 1 acked"));
+
+        // "1 Events" spans columns 0..10, "2 Resources" starts after the divider.
+        app.mouse(mouse_at(click, 13, 1));
+        assert!(app.tab == Tab::Resources);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
