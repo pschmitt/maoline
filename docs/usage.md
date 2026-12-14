@@ -1,0 +1,89 @@
+# Usage
+
+maoline is one binary. `maoline watch` polls and notifies; every other
+command reads or edits what the watcher records in the state directory.
+
+## Paths
+
+| | User | root |
+| --- | --- | --- |
+| Configuration | `~/.config/maoline/config.toml` | `/etc/maoline/config.toml` |
+| State | `~/.local/state/maoline` | `/var/lib/maoline` |
+
+`--config` (or `MAOLINE_CONFIG`) and `--state-dir` (or `MAOLINE_STATE_DIR`,
+or `state_dir` in the configuration) override them. Under systemd,
+`StateDirectory=` is used. Run the CLI as the same user as the watcher, or
+with the same `--state-dir`, to see its events.
+
+## Commands
+
+| Command | |
+| --- | --- |
+| `maoline` | The TUI in a terminal, else the status |
+| `maoline watch` | Poll every `interval` seconds until stopped |
+| `maoline check` | Poll once, print the new events |
+| `maoline status` | Sources, what they watch, last poll, open events |
+| `maoline events` | List events (`-n`, `--since 24h`, `-s warning`, `-u`, `--source`, `-k 'guest.*'`, `--json`) |
+| `maoline show ID` | One event with the raw provider data |
+| `maoline ack ID...` | Acknowledge events (`--all` for every one) |
+| `maoline expect 2h` | Announce maintenance, see [expectations](expectations.md) |
+| `maoline expectations` | List expectations |
+| `maoline unexpect ID` | Remove an expectation |
+| `maoline notify-test` | Send a test event through every notifier |
+| `maoline config check` | Validate the configuration |
+| `maoline config example` | Print an example configuration |
+| `maoline completions SHELL` | Shell completions (bash, zsh, fish, ...) |
+
+Event ids are 16 hex digits; any unique prefix works. `maoline events`
+marks open (unacknowledged) events with `*`.
+
+## The first poll
+
+Each source records a baseline on its first poll and reports nothing, so
+pointing maoline at an old project does not replay years of history. Run
+`maoline check` once after configuring a source to record it and to see
+that its credentials work.
+
+## The TUI
+
+`maoline` or `maoline tui` opens three tabs:
+
+- **Events**: newest first, coloured by severity, `●` marks open ones.
+  `enter` shows the details and the raw provider data, `a` acknowledges,
+  `A` acknowledges everything shown, `s` cycles the minimum severity, `u`
+  hides acknowledged events, `/` searches, `c` clears the filters.
+- **Resources**: every source with its last poll, and the servers and
+  instances it watches with their state and host.
+- **Expectations**: `n` adds one (`2h resource=web-* kind=guest.* reason`),
+  `d` deletes the selected one.
+
+`?` shows every key. The TUI reloads the state every two seconds; it does
+not poll the clouds itself.
+
+## Running the watcher
+
+On NixOS, use the [module](nix.md). Elsewhere, a systemd unit:
+
+```ini
+[Unit]
+Description=maoline cloud provider watcher
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/maoline watch
+Restart=always
+RestartSec=30
+StateDirectory=maoline
+Environment=MAOLINE_CONFIG=/etc/maoline/config.toml
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Run it as root on a VM with [guest checks](guest.md): the SMBIOS UUID is
+readable by root only. Stopping the watcher (`SIGTERM`) writes the
+clean-shutdown marker those checks rely on.
+
+Exit codes: `0` on success, `1` on any error. The watcher logs new events
+and failed polls to stderr (the journal under systemd).

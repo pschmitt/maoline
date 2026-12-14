@@ -1,0 +1,666 @@
+//! Oracle Cloud Infrastructure: the Audit log, compute instances and
+//! instance maintenance events, read with an API key.
+
+mod sign;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::config::{OciConfig, expand_home, home};
+use crate::event::{Event, Severity, parse_time};
+use crate::sources::{Poll, Source, excerpt, http_client, load_state, str_field};
+use crate::store::ResourceRow;
+
+/// Audit event names that copy, expose, move or take apart an instance or
+/// its disks.
+const SENSITIVE_EVENTS: &[&str] = &[
+    "InstanceAction",
+    "TerminateInstance",
+    "UpdateInstance",
+    "ChangeInstanceCompartment",
+    "CreateImage",
+    "ExportImage",
+    "CreateBootVolumeBackup",
+    "CopyBootVolumeBackup",
+    "CreateVolumeBackup",
+    "CopyVolumeBackup",
+    "CreateVolumeGroupBackup",
+    "CreateBootVolume",
+    "CreateVolume",
+    "AttachVolume",
+    "DetachVolume",
+    "AttachBootVolume",
+    "DetachBootVolume",
+    "CreateInstanceConsoleConnection",
+    "CreateConsoleHistory",
+    "CaptureConsoleHistory",
+    "AttachVnic",
+    "DetachVnic",
+];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OciState {
+    #[serde(default)]
+    pub initialized: bool,
+    #[serde(default)]
+    pub instances: BTreeMap<String, InstanceSnap>,
+    /// Maintenance event id to its lifecycle state.
+    #[serde(default)]
+    pub maintenance: BTreeMap<String, String>,
+    /// End of the last audit window read.
+    #[serde(default)]
+    pub audit_checkpoint: Option<Timestamp>,
+    /// Audit event ids seen inside the overlap window, with their time.
+    #[serde(default)]
+    pub seen_audit: BTreeMap<String, Timestamp>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct InstanceSnap {
+    pub name: String,
+    pub state: String,
+    #[serde(default)]
+    pub fault_domain: String,
+    #[serde(default)]
+    pub maintenance_due: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct InstanceObs {
+    pub id: String,
+    pub snap: InstanceSnap,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Observed {
+    pub instances: Vec<InstanceObs>,
+    /// `None` when the maintenance API could not be read.
+    pub maintenance: Option<Vec<Value>>,
+    pub audit: Vec<Value>,
+    pub audit_window_end: Option<Timestamp>,
+}
+
+pub struct Ctx<'a> {
+    pub source: &'a str,
+    pub trusted_ids: &'a BTreeSet<String>,
+    pub trusted_names: &'a [String],
+    pub ignore_event_types: &'a [String],
+    pub include_reads: bool,
+    /// Watched instance ids; empty: every resource in the compartments.
+    pub watched_ids: &'a BTreeSet<String>,
+    pub overlap: SignedDuration,
+}
+
+impl Ctx<'_> {
+    fn trusted(&self, id: Option<&str>, name: Option<&str>) -> bool {
+        id.is_some_and(|i| self.trusted_ids.contains(i))
+            || name.is_some_and(|n| {
+                self.trusted_names
+                    .iter()
+                    .any(|p| glob_match::glob_match(p, n))
+            })
+    }
+
+    fn audit_event(&self, ev: &Value) -> Option<Event> {
+        let id = str_field(ev, "eventId")?;
+        let data = &ev["data"];
+        let event_type = str_field(ev, "eventType").unwrap_or("?");
+        if self
+            .ignore_event_types
+            .iter()
+            .any(|p| glob_match::glob_match(p, event_type))
+        {
+            return None;
+        }
+        let method = data["request"]["action"].as_str().unwrap_or("");
+        if !self.include_reads && matches!(method, "GET" | "HEAD" | "OPTIONS") {
+            return None;
+        }
+        let resource_id = str_field(data, "resourceId");
+        if !self.watched_ids.is_empty()
+            && !resource_id.is_some_and(|r| self.watched_ids.contains(r))
+        {
+            return None;
+        }
+        let name = str_field(data, "eventName").unwrap_or(event_type);
+        let principal_id = str_field(&data["identity"], "principalId");
+        let principal_name = str_field(&data["identity"], "principalName");
+        let trusted = self.trusted(principal_id, principal_name);
+        let failed = data["response"]["status"]
+            .as_str()
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_some_and(|s| s >= 400);
+        let severity = if trusted {
+            Severity::Info
+        } else if principal_id.is_none() && principal_name.is_none() {
+            // No principal: Oracle's own services.
+            Severity::Warning
+        } else if SENSITIVE_EVENTS.contains(&name) && !failed {
+            Severity::Critical
+        } else {
+            Severity::Warning
+        };
+        let actor = principal_name
+            .or(principal_id)
+            .unwrap_or("Oracle (no principal)");
+        let resource_name = str_field(data, "resourceName");
+        Some(
+            Event::new(
+                self.source,
+                "audit.event",
+                severity,
+                id,
+                format!(
+                    "{name}{} on {} by {actor}",
+                    if failed { " (failed)" } else { "" },
+                    resource_name.or(resource_id).unwrap_or("?")
+                ),
+            )
+            .resource(resource_id.unwrap_or("-"), resource_name)
+            .actor(Some(actor), trusted)
+            .occurred(str_field(ev, "eventTime").and_then(parse_time))
+            .details(json!({
+                "event_type": event_type,
+                "event_name": name,
+                "method": method,
+                "identity": data["identity"],
+                "request": data["request"],
+                "response_status": data["response"]["status"],
+                "compartment": data["compartmentName"],
+            })),
+        )
+    }
+}
+
+pub fn diff(prev: &OciState, obs: &Observed, ctx: &Ctx, now: Timestamp) -> (Vec<Event>, OciState) {
+    let report = prev.initialized;
+    let mut events = Vec::new();
+    let mut next = OciState {
+        initialized: true,
+        ..Default::default()
+    };
+
+    for i in &obs.instances {
+        let s = &i.snap;
+        if report {
+            match prev.instances.get(&i.id) {
+                None => events.push(
+                    Event::new(
+                        ctx.source,
+                        "instance.new",
+                        Severity::Info,
+                        &i.id,
+                        format!("new instance {} ({})", s.name, s.state),
+                    )
+                    .resource(&i.id, Some(&s.name)),
+                ),
+                Some(o) => {
+                    if o.state != s.state {
+                        let sev = if s.state == "TERMINATED" || s.state == "TERMINATING" {
+                            Severity::Critical
+                        } else {
+                            Severity::Warning
+                        };
+                        events.push(
+                            Event::new(
+                                ctx.source,
+                                "instance.state_changed",
+                                sev,
+                                &format!("{}/{}>{}@{now}", i.id, o.state, s.state),
+                                format!("{}: {} → {}", s.name, o.state, s.state),
+                            )
+                            .resource(&i.id, Some(&s.name))
+                            .details(json!({"old": o.state, "new": s.state})),
+                        );
+                    }
+                    if !o.fault_domain.is_empty()
+                        && !s.fault_domain.is_empty()
+                        && o.fault_domain != s.fault_domain
+                    {
+                        events.push(
+                            Event::new(
+                                ctx.source,
+                                "instance.host_changed",
+                                Severity::Warning,
+                                &format!("{}/{}>{}", i.id, o.fault_domain, s.fault_domain),
+                                format!(
+                                    "{} moved from {} to {}",
+                                    s.name, o.fault_domain, s.fault_domain
+                                ),
+                            )
+                            .resource(&i.id, Some(&s.name)),
+                        );
+                    }
+                    if s.maintenance_due.is_some() && s.maintenance_due != o.maintenance_due {
+                        let due = s.maintenance_due.as_deref().unwrap_or("?");
+                        events.push(
+                            Event::new(
+                                ctx.source,
+                                "instance.maintenance",
+                                Severity::Warning,
+                                &format!("{}/due/{due}", i.id),
+                                format!("{}: maintenance reboot due {due}", s.name),
+                            )
+                            .resource(&i.id, Some(&s.name)),
+                        );
+                    }
+                }
+            }
+        }
+        next.instances.insert(i.id.clone(), s.clone());
+    }
+    if report {
+        for (id, o) in &prev.instances {
+            if !next.instances.contains_key(id) && o.state != "TERMINATED" {
+                events.push(
+                    Event::new(
+                        ctx.source,
+                        "instance.gone",
+                        Severity::Critical,
+                        id,
+                        format!("instance {} disappeared", o.name),
+                    )
+                    .resource(id, Some(&o.name)),
+                );
+            }
+        }
+    }
+
+    match &obs.maintenance {
+        Some(list) => {
+            for m in list {
+                let Some(id) = str_field(m, "id") else {
+                    continue;
+                };
+                let inst = str_field(m, "instanceId").unwrap_or("-");
+                if !ctx.watched_ids.is_empty() && !ctx.watched_ids.contains(inst) {
+                    continue;
+                }
+                let state = str_field(m, "lifecycleState").unwrap_or("?").to_string();
+                let name = next
+                    .instances
+                    .get(inst)
+                    .map_or(inst.to_string(), |i| i.name.clone());
+                if report && prev.maintenance.get(id) != Some(&state) {
+                    let is_new = !prev.maintenance.contains_key(id);
+                    let sev = if is_new {
+                        Severity::Warning
+                    } else {
+                        Severity::Info
+                    };
+                    events.push(
+                        Event::new(
+                            ctx.source,
+                            "instance.maintenance",
+                            sev,
+                            &format!("{id}/{state}"),
+                            format!(
+                                "{name}: maintenance {} {} ({})",
+                                str_field(m, "maintenanceCategory").unwrap_or(""),
+                                str_field(m, "instanceAction").unwrap_or(""),
+                                state
+                            ),
+                        )
+                        .resource(inst, Some(&name))
+                        .occurred(str_field(m, "timeWindowStart").and_then(parse_time))
+                        .details(m.clone()),
+                    );
+                }
+                next.maintenance.insert(id.to_string(), state);
+            }
+        }
+        None => next.maintenance = prev.maintenance.clone(),
+    }
+
+    // Audit: dedupe by event id inside the overlap window.
+    next.seen_audit = prev.seen_audit.clone();
+    for ev in &obs.audit {
+        let Some(id) = str_field(ev, "eventId") else {
+            continue;
+        };
+        if next.seen_audit.contains_key(id) {
+            continue;
+        }
+        // Remember when we saw it, not when it happened: a late event is
+        // fetched again for as long as the overlap window covers it.
+        next.seen_audit.insert(id.to_string(), now);
+        if report && let Some(e) = ctx.audit_event(ev) {
+            events.push(e);
+        }
+    }
+    let horizon = now - ctx.overlap - SignedDuration::from_hours(2);
+    next.seen_audit.retain(|_, t| *t >= horizon);
+    next.audit_checkpoint = obs.audit_window_end.or(prev.audit_checkpoint);
+
+    (events, next)
+}
+
+pub struct Oci {
+    cfg: OciConfig,
+    client: reqwest::blocking::Client,
+    profile: sign::Profile,
+    signer: sign::Signer,
+}
+
+impl Oci {
+    pub fn new(cfg: OciConfig) -> Result<Self> {
+        let path = cfg
+            .config_file
+            .as_deref()
+            .map_or_else(|| home().join(".oci/config"), expand_home);
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let mut profile = sign::parse_profile(&text, &cfg.profile)
+            .with_context(|| format!("in {}", path.display()))?;
+        if let Some(r) = &cfg.region {
+            profile.region = r.clone();
+        }
+        let key_file: Option<PathBuf> = cfg.key_file.clone();
+        let signer = sign::Signer::new(&profile, key_file.as_deref())?;
+        Ok(Oci {
+            client: http_client(Duration::from_secs(60))?,
+            cfg,
+            profile,
+            signer,
+        })
+    }
+
+    fn get(&self, url: &url::Url) -> Result<(Value, Option<String>)> {
+        let host = url.host_str().context("URL without host")?;
+        let target = match url.query() {
+            Some(q) => format!("{}?{q}", url.path()),
+            None => url.path().to_string(),
+        };
+        let date = sign::http_date(Timestamp::now());
+        let auth = self.signer.sign_get(host, &target, &date)?;
+        let resp = self
+            .client
+            .get(url.clone())
+            .header("date", &date)
+            .header("authorization", auth)
+            .header("accept", "application/json")
+            .send()
+            .with_context(|| format!("GET {}", url.path()))?;
+        let status = resp.status();
+        let next = resp
+            .headers()
+            .get("opc-next-page")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body = resp.text()?;
+        if !status.is_success() {
+            bail!("GET {} returned {status}: {}", url.path(), excerpt(&body));
+        }
+        Ok((serde_json::from_str(&body)?, next))
+    }
+
+    fn list(&self, base: &str, params: &[(&str, String)]) -> Result<Vec<Value>> {
+        let mut out = Vec::new();
+        let mut page: Option<String> = None;
+        for _ in 0..200 {
+            let mut url = url::Url::parse(base)?;
+            {
+                let mut q = url.query_pairs_mut();
+                for (k, v) in params {
+                    q.append_pair(k, v);
+                }
+                if let Some(p) = &page {
+                    q.append_pair("page", p);
+                }
+            }
+            let (v, next) = self.get(&url)?;
+            match v {
+                Value::Array(a) => out.extend(a),
+                Value::Object(ref o) if o.contains_key("items") => {
+                    out.extend(v["items"].as_array().cloned().unwrap_or_default());
+                }
+                _ => {}
+            }
+            match next {
+                Some(n) => page = Some(n),
+                None => return Ok(out),
+            }
+        }
+        bail!("more than 200 pages from {base}")
+    }
+
+    fn compartments(&self) -> Vec<String> {
+        if self.cfg.compartments.is_empty() {
+            vec![self.profile.tenancy.clone()]
+        } else {
+            self.cfg.compartments.clone()
+        }
+    }
+
+    fn watched(&self, id: &str, name: &str) -> bool {
+        self.cfg.instances.is_empty() || self.cfg.instances.iter().any(|s| s == id || s == name)
+    }
+
+    fn fetch(&self, prev: &OciState) -> Result<Observed> {
+        let region = &self.profile.region;
+        let iaas = format!("https://iaas.{region}.oraclecloud.com/20160918");
+        let audit = format!("https://audit.{region}.oraclecloud.com/20190901/auditEvents");
+        let now = Timestamp::now();
+        let mut obs = Observed {
+            maintenance: Some(Vec::new()),
+            ..Default::default()
+        };
+        let overlap = SignedDuration::from_mins(self.cfg.audit_overlap_minutes as i64);
+        let fmt = |t: Timestamp| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+        for c in self.compartments() {
+            for i in self.list(
+                &format!("{iaas}/instances"),
+                &[("compartmentId", c.clone())],
+            )? {
+                let id = str_field(&i, "id").unwrap_or_default().to_string();
+                let name = str_field(&i, "displayName").unwrap_or_default().to_string();
+                if id.is_empty() || !self.watched(&id, &name) {
+                    continue;
+                }
+                obs.instances.push(InstanceObs {
+                    id,
+                    snap: InstanceSnap {
+                        name,
+                        state: str_field(&i, "lifecycleState").unwrap_or("?").to_string(),
+                        fault_domain: str_field(&i, "faultDomain").unwrap_or_default().to_string(),
+                        maintenance_due: str_field(&i, "timeMaintenanceRebootDue")
+                            .map(str::to_string),
+                    },
+                });
+            }
+            // Not every realm has this API; losing it only loses one signal.
+            match self.list(
+                &format!("{iaas}/instanceMaintenanceEvents"),
+                &[("compartmentId", c.clone())],
+            ) {
+                Ok(m) => {
+                    if let Some(all) = obs.maintenance.as_mut() {
+                        all.extend(m);
+                    }
+                }
+                Err(_) => obs.maintenance = None,
+            }
+            // The first poll only sets the checkpoint.
+            if let Some(cp) = prev.audit_checkpoint.filter(|_| prev.initialized) {
+                let start = (cp - overlap).max(now - SignedDuration::from_hours(24 * 7));
+                obs.audit.extend(self.list(
+                    &audit,
+                    &[
+                        ("compartmentId", c.clone()),
+                        ("startTime", fmt(start)),
+                        ("endTime", fmt(now)),
+                    ],
+                )?);
+            }
+        }
+        obs.audit_window_end = Some(now);
+        Ok(obs)
+    }
+}
+
+impl Source for Oci {
+    fn name(&self) -> &str {
+        &self.cfg.name
+    }
+
+    fn poll(&mut self, state: &Value) -> Result<Poll> {
+        let prev: OciState = load_state(state);
+        let obs = self.fetch(&prev)?;
+        let mut trusted_ids: BTreeSet<String> =
+            self.cfg.trusted_principal_ids.iter().cloned().collect();
+        trusted_ids.insert(self.profile.user.clone());
+        let watched_ids: BTreeSet<String> = if self.cfg.instances.is_empty() {
+            BTreeSet::new()
+        } else {
+            obs.instances.iter().map(|i| i.id.clone()).collect()
+        };
+        let ctx = Ctx {
+            source: &self.cfg.name,
+            trusted_ids: &trusted_ids,
+            trusted_names: &self.cfg.trusted_principal_names,
+            ignore_event_types: &self.cfg.ignore_event_types,
+            include_reads: self.cfg.include_reads,
+            watched_ids: &watched_ids,
+            overlap: SignedDuration::from_mins(self.cfg.audit_overlap_minutes as i64),
+        };
+        let (events, next) = diff(&prev, &obs, &ctx, Timestamp::now());
+        let resources = obs
+            .instances
+            .iter()
+            .map(|i| ResourceRow {
+                id: i.id.clone(),
+                name: i.snap.name.clone(),
+                state: i.snap.state.clone(),
+                location: i.snap.fault_domain.clone(),
+            })
+            .collect();
+        Ok(Poll {
+            events,
+            summary: Some(format!(
+                "{} instances in {} compartments",
+                next.instances.len(),
+                self.compartments().len()
+            )),
+            state: serde_json::to_value(next)?,
+            resources,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inst(id: &str, state: &str, fd: &str) -> InstanceObs {
+        InstanceObs {
+            id: id.into(),
+            snap: InstanceSnap {
+                name: format!("{id}-name"),
+                state: state.into(),
+                fault_domain: fd.into(),
+                maintenance_due: None,
+            },
+        }
+    }
+
+    fn audit(id: &str, name: &str, principal: Option<&str>, method: &str) -> Value {
+        json!({
+            "eventId": id,
+            "eventType": format!("com.oraclecloud.computeApi.{name}"),
+            "eventTime": "2026-01-01T00:00:00Z",
+            "data": {
+                "eventName": name,
+                "resourceId": "i1",
+                "resourceName": "web",
+                "identity": {"principalId": principal, "principalName": principal},
+                "request": {"action": method},
+                "response": {"status": "200"},
+            }
+        })
+    }
+
+    fn run(prev: &OciState, obs: &Observed) -> (Vec<Event>, OciState) {
+        let trusted: BTreeSet<String> = ["me".to_string()].into();
+        let none = BTreeSet::new();
+        let ctx = Ctx {
+            source: "oci",
+            trusted_ids: &trusted,
+            trusted_names: &["ci-*".to_string()],
+            ignore_event_types: &["*.ignored*".to_string()],
+            include_reads: false,
+            watched_ids: &none,
+            overlap: SignedDuration::from_mins(30),
+        };
+        diff(prev, obs, &ctx, Timestamp::now())
+    }
+
+    #[test]
+    fn baseline_then_changes() {
+        let (ev, st) = run(
+            &OciState::default(),
+            &Observed {
+                instances: vec![inst("i1", "RUNNING", "FAULT-DOMAIN-1")],
+                maintenance: Some(vec![]),
+                audit_window_end: Some(Timestamp::now()),
+                ..Default::default()
+            },
+        );
+        assert!(ev.is_empty());
+        let obs = Observed {
+            instances: vec![inst("i1", "STOPPED", "FAULT-DOMAIN-2")],
+            maintenance: Some(vec![json!({"id": "m1", "instanceId": "i1",
+                "lifecycleState": "SCHEDULED", "maintenanceCategory": "FLEXIBLE",
+                "instanceAction": "REBOOT_MIGRATION"})]),
+            audit: vec![
+                audit("a1", "InstanceAction", Some("stranger"), "POST"),
+                audit("a2", "InstanceAction", Some("me"), "POST"),
+                audit("a3", "GetInstance", Some("stranger"), "GET"),
+                audit("a4", "UpdateInstance", Some("ci-bot"), "PUT"),
+                audit("a5", "ExportImage", None, "POST"),
+            ],
+            audit_window_end: Some(Timestamp::now()),
+        };
+        let (ev, st2) = run(&st, &obs);
+        let find = |k: &str| ev.iter().filter(|e| e.kind == k).collect::<Vec<_>>();
+        assert_eq!(find("instance.state_changed").len(), 1);
+        assert_eq!(find("instance.host_changed").len(), 1);
+        assert_eq!(find("instance.maintenance")[0].severity, Severity::Warning);
+        let audits = find("audit.event");
+        assert_eq!(audits.len(), 4, "the GET is dropped");
+        let sev = |id: &str| {
+            audits
+                .iter()
+                .find(|e| e.id == crate::event::event_id("oci", "audit.event", id))
+                .unwrap()
+                .severity
+        };
+        assert_eq!(sev("a1"), Severity::Critical);
+        assert_eq!(sev("a2"), Severity::Info);
+        assert_eq!(sev("a4"), Severity::Info);
+        assert_eq!(sev("a5"), Severity::Warning);
+        // The overlap window returns the same events again: no duplicates.
+        let (again, _) = run(&st2, &obs);
+        assert!(again.iter().all(|e| e.kind != "audit.event"));
+    }
+
+    #[test]
+    fn vanished_instance_is_critical() {
+        let (_, st) = run(
+            &OciState::default(),
+            &Observed {
+                instances: vec![inst("i1", "RUNNING", "")],
+                ..Default::default()
+            },
+        );
+        let (ev, _) = run(&st, &Observed::default());
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].kind, "instance.gone");
+        assert_eq!(ev[0].severity, Severity::Critical);
+    }
+}

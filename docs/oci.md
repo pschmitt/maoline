@@ -1,0 +1,81 @@
+# OCI
+
+maoline reads Oracle Cloud Infrastructure with an API key, as the OCI CLI
+does. It signs requests itself (RSA-SHA256 HTTP signatures); the OCI CLI or
+SDK are not needed.
+
+## Credentials
+
+Create a user for maoline, give it an API key and write the usual CLI
+configuration:
+
+```ini
+# ~/.oci/config
+[DEFAULT]
+user=ocid1.user.oc1..aaaa…
+fingerprint=12:34:…
+key_file=~/.oci/maoline.pem
+tenancy=ocid1.tenancy.oc1..aaaa…
+region=eu-frankfurt-1
+```
+
+```toml
+[[oci]]
+name = "oracle"
+profile = "DEFAULT"
+```
+
+The key must be an unencrypted RSA key (PKCS#8 or PKCS#1 PEM); keep its
+file at mode `0600`. Session-token profiles and pass phrases are not
+supported.
+
+Give the user's group read access, nothing more:
+
+```text
+Allow group maoline to read audit-events in tenancy
+Allow group maoline to read instance-family in tenancy
+```
+
+## What is read
+
+| API | Call | Becomes |
+| --- | --- | --- |
+| Compute | `ListInstances` | `instance.new`, `instance.gone`, `instance.state_changed`, `instance.host_changed` (fault domain), `instance.maintenance` (reboot due) |
+| Compute | `ListInstanceMaintenanceEvents` | `instance.maintenance` |
+| Audit | `ListEvents` | `audit.event` |
+
+If the maintenance events API is not available or not allowed, maoline
+skips it and keeps the rest.
+
+## Compartments
+
+The Audit API lists the events of one compartment, not of its children.
+List every compartment that holds your instances and volumes in
+`compartments`; without it, only the tenancy's root compartment is read.
+
+## Audit events
+
+Every write call (POST, PUT, DELETE, …) in the compartments becomes an
+`audit.event`; reads are dropped unless `include_reads = true`. With
+`instances` set, only events about those instances are kept.
+
+| Event | Severity |
+| --- | --- |
+| By a trusted principal (`trusted_principal_ids`, `trusted_principal_names`, or the API key's user) | info |
+| Without a principal (Oracle's own services) | warning |
+| Copying, exporting, attaching, console access or instance actions, by anyone else | critical |
+| Anything else, by anyone else | warning |
+
+Audit events can arrive minutes late, so every poll reads the last
+`audit_overlap_minutes` (30) again and skips events it has seen.
+
+## Noise
+
+OCI services act in your compartments on their own: Cloud Guard, logging,
+the Oracle Cloud Agent. Drop such events by type:
+
+```toml
+ignore_event_types = ["com.oraclecloud.cloudguard.*"]
+```
+
+The event type is in every event's details (`maoline show ID`).

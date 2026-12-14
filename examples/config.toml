@@ -1,0 +1,43 @@
+# maoline configuration. See docs/configuration.md for every key.
+
+# Seconds between two polls of every source.
+interval = 300
+# Days of events kept in the event log.
+retention_days = 180
+
+# Raise or lower the severity of event kinds (glob patterns).
+[severity]
+"guest.reboot" = "warning"
+
+# An OpenStack project, authenticated from clouds.yaml.
+[[openstack]]
+name = "prod"
+cloud = "mycloud"
+# Actions by these Keystone users are expected (your CI, your Terraform
+# user, ...). The user maoline signs in as is always trusted.
+trusted_user_ids = ["0123456789abcdef0123456789abcdef"]
+# Only these servers (ids or names); leave empty to watch all of them.
+servers = []
+
+# An OCI tenancy, authenticated with an API key from ~/.oci/config.
+[[oci]]
+name = "oracle"
+profile = "DEFAULT"
+# The Audit API only lists the compartment you ask for, not its children.
+compartments = ["ocid1.tenancy.oc1..aaaaexample"]
+trusted_principal_names = ["terraform@example.com"]
+
+# Checks from inside the VM: unclean reboots, clones, migrations, clock jumps.
+[guest]
+metadata = "auto"
+
+# Notifications. Each one has its own minimum severity (default: warning).
+[[notify]]
+type = "ntfy"
+url = "https://ntfy.sh/my-secret-maoline-topic"
+min_severity = "warning"
+
+[[notify]]
+type = "command"
+command = ["/usr/local/bin/maoline-alert"]
+min_severity = "critical"

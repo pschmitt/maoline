@@ -1,0 +1,401 @@
+//! The configuration file (TOML). See `docs/configuration.md`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+use crate::event::Severity;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Where state, events, acknowledgements and expectations live.
+    #[serde(default)]
+    pub state_dir: Option<PathBuf>,
+    /// Seconds between two polls of every source.
+    #[serde(default = "default_interval")]
+    pub interval: u64,
+    /// Days of events kept in the event log.
+    #[serde(default = "default_retention")]
+    pub retention_days: u64,
+    /// Consecutive failed polls of a source before it raises `source.error`.
+    #[serde(default = "default_failures")]
+    pub source_failure_threshold: u32,
+    /// Override the severity of an event kind (glob patterns allowed),
+    /// e.g. `"guest.reboot" = "warning"`.
+    #[serde(default)]
+    pub severity: BTreeMap<String, Severity>,
+    /// Event kinds (glob patterns) that are dropped entirely.
+    #[serde(default)]
+    pub ignore: Vec<String>,
+    #[serde(default)]
+    pub openstack: Vec<OpenStackConfig>,
+    #[serde(default)]
+    pub oci: Vec<OciConfig>,
+    #[serde(default)]
+    pub guest: Option<GuestConfig>,
+    #[serde(default)]
+    pub notify: Vec<NotifyConfig>,
+}
+
+fn default_interval() -> u64 {
+    300
+}
+fn default_retention() -> u64 {
+    180
+}
+fn default_failures() -> u32 {
+    3
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenStackConfig {
+    pub name: String,
+    /// A cloud from clouds.yaml. Explicit fields below override it.
+    #[serde(default)]
+    pub cloud: Option<String>,
+    /// clouds.yaml location; default: the usual search path.
+    #[serde(default)]
+    pub clouds_yaml: Option<PathBuf>,
+    #[serde(default)]
+    pub auth_url: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub interface: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub user_id: Option<String>,
+    #[serde(default)]
+    pub password_file: Option<PathBuf>,
+    #[serde(default)]
+    pub user_domain_name: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub project_domain_name: Option<String>,
+    #[serde(default)]
+    pub application_credential_id: Option<String>,
+    #[serde(default)]
+    pub application_credential_secret_file: Option<PathBuf>,
+    /// Keystone user ids whose actions are expected. The user maoline
+    /// authenticates as is always trusted.
+    #[serde(default)]
+    pub trusted_user_ids: Vec<String>,
+    /// Only watch these servers (ids or names). Empty: every server.
+    #[serde(default)]
+    pub servers: Vec<String>,
+    /// Watch Cinder snapshots and attachments.
+    #[serde(default = "yes")]
+    pub volumes: bool,
+    /// Nova API microversion (2.58 adds `changes-since` to instance actions).
+    #[serde(default = "default_compute_microversion")]
+    pub compute_microversion: String,
+}
+
+fn yes() -> bool {
+    true
+}
+fn default_compute_microversion() -> String {
+    "2.58".into()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OciConfig {
+    pub name: String,
+    /// The OCI CLI config file; default `~/.oci/config`.
+    #[serde(default)]
+    pub config_file: Option<PathBuf>,
+    #[serde(default = "default_oci_profile")]
+    pub profile: String,
+    /// Overrides of the profile's values.
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub key_file: Option<PathBuf>,
+    /// Compartments to watch (the Audit API is not recursive). Default: the
+    /// tenancy's root compartment.
+    #[serde(default)]
+    pub compartments: Vec<String>,
+    /// Principal OCIDs whose actions are expected. The API key's user is
+    /// always trusted.
+    #[serde(default)]
+    pub trusted_principal_ids: Vec<String>,
+    /// Principal names whose actions are expected (glob patterns).
+    #[serde(default)]
+    pub trusted_principal_names: Vec<String>,
+    /// Only watch these instances (OCIDs or display names). Empty: all.
+    #[serde(default)]
+    pub instances: Vec<String>,
+    /// Audit event types (glob) that are dropped, e.g. noisy services.
+    #[serde(default)]
+    pub ignore_event_types: Vec<String>,
+    /// Report read-only (GET/HEAD) audit events too.
+    #[serde(default)]
+    pub include_reads: bool,
+    /// Minutes re-read on every poll, since audit events can arrive late.
+    #[serde(default = "default_audit_overlap")]
+    pub audit_overlap_minutes: u64,
+}
+
+fn default_oci_profile() -> String {
+    "DEFAULT".into()
+}
+fn default_audit_overlap() -> u64 {
+    30
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestConfig {
+    #[serde(default = "yes")]
+    pub enable: bool,
+    /// Instance metadata service to ask for the instance id:
+    /// `auto`, `openstack`, `oci` or `off`.
+    #[serde(default = "default_metadata")]
+    pub metadata: String,
+    /// Seconds the wall clock may jump against the boot clock between two
+    /// polls before `guest.clock_jump` is raised.
+    #[serde(default = "default_clock_threshold")]
+    pub clock_jump_threshold: f64,
+}
+
+impl Default for GuestConfig {
+    fn default() -> Self {
+        GuestConfig {
+            enable: true,
+            metadata: default_metadata(),
+            clock_jump_threshold: default_clock_threshold(),
+        }
+    }
+}
+
+fn default_metadata() -> String {
+    "auto".into()
+}
+fn default_clock_threshold() -> f64 {
+    5.0
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum NotifyConfig {
+    /// Run a command with the event as JSON on stdin.
+    Command {
+        command: Vec<String>,
+        #[serde(default = "default_min")]
+        min_severity: Severity,
+    },
+    /// POST the event as JSON.
+    Webhook {
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+        /// File holding a bearer token.
+        #[serde(default)]
+        token_file: Option<PathBuf>,
+        #[serde(default = "default_min")]
+        min_severity: Severity,
+    },
+    /// Publish to an ntfy topic.
+    Ntfy {
+        url: String,
+        #[serde(default)]
+        token_file: Option<PathBuf>,
+        #[serde(default = "default_min")]
+        min_severity: Severity,
+    },
+}
+
+fn default_min() -> Severity {
+    Severity::Warning
+}
+
+impl NotifyConfig {
+    pub fn min_severity(&self) -> Severity {
+        match self {
+            NotifyConfig::Command { min_severity, .. }
+            | NotifyConfig::Webhook { min_severity, .. }
+            | NotifyConfig::Ntfy { min_severity, .. } => *min_severity,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            NotifyConfig::Command { command, .. } => {
+                format!("command {}", command.first().map_or("?", String::as_str))
+            }
+            NotifyConfig::Webhook { url, .. } => format!("webhook {}", redact_url(url)),
+            NotifyConfig::Ntfy { url, .. } => format!("ntfy {}", redact_url(url)),
+        }
+    }
+}
+
+/// Scheme and host only: URLs may carry tokens in their path or query.
+fn redact_url(u: &str) -> String {
+    match url::Url::parse(u) {
+        Ok(p) => format!("{}://{}/…", p.scheme(), p.host_str().unwrap_or("?")),
+        Err(_) => "<invalid url>".into(),
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading config {}", path.display()))?;
+        Self::parse(&text).with_context(|| format!("in {}", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let cfg: Config = toml::from_str(text)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let mut names = std::collections::BTreeSet::new();
+        for n in self
+            .openstack
+            .iter()
+            .map(|o| &o.name)
+            .chain(self.oci.iter().map(|o| &o.name))
+        {
+            if n == "guest" || n == "maoline" {
+                bail!("source name {n:?} is reserved");
+            }
+            if !names.insert(n) {
+                bail!("source name {n:?} is used twice");
+            }
+        }
+        if self.interval < 30 {
+            bail!("interval must be at least 30 seconds");
+        }
+        for n in &self.notify {
+            if let NotifyConfig::Command { command, .. } = n
+                && command.is_empty()
+            {
+                bail!("notify command must not be empty");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn interval(&self) -> Duration {
+        Duration::from_secs(self.interval)
+    }
+
+    pub fn state_dir(&self) -> PathBuf {
+        if let Some(d) = &self.state_dir {
+            return expand_home(d);
+        }
+        default_state_dir()
+    }
+
+    pub fn guest_enabled(&self) -> bool {
+        self.guest.as_ref().is_some_and(|g| g.enable)
+    }
+}
+
+pub fn default_config_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("MAOLINE_CONFIG") {
+        return PathBuf::from(p);
+    }
+    if is_root() {
+        return PathBuf::from("/etc/maoline/config.toml");
+    }
+    xdg_dir("XDG_CONFIG_HOME", ".config").join("maoline/config.toml")
+}
+
+pub fn default_state_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("STATE_DIRECTORY") {
+        // systemd's StateDirectory=; may list several, colon separated.
+        let s = p.to_string_lossy();
+        return PathBuf::from(s.split(':').next().unwrap_or("/var/lib/maoline"));
+    }
+    if is_root() {
+        return PathBuf::from("/var/lib/maoline");
+    }
+    xdg_dir("XDG_STATE_HOME", ".local/state").join("maoline")
+}
+
+fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
+    match std::env::var_os(var) {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => home().join(fallback),
+    }
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
+}
+
+fn is_root() -> bool {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// Expand a leading `~/`.
+pub fn expand_home(p: &Path) -> PathBuf {
+    match p.strip_prefix("~") {
+        Ok(rest) => home().join(rest),
+        Err(_) => p.to_path_buf(),
+    }
+}
+
+/// Read a secret from a file, trimming the trailing newline.
+pub fn read_secret(p: &Path) -> Result<String> {
+    let p = expand_home(p);
+    let s = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+    Ok(s.trim_end_matches(['\n', '\r']).to_string())
+}
+
+pub const EXAMPLE: &str = include_str!("../examples/config.toml");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_config_parses() {
+        let cfg = Config::parse(EXAMPLE).unwrap();
+        assert_eq!(cfg.openstack.len(), 1);
+        assert_eq!(cfg.oci.len(), 1);
+        assert!(cfg.guest_enabled());
+        assert!(!cfg.notify.is_empty());
+    }
+
+    #[test]
+    fn minimal_config() {
+        let cfg = Config::parse("").unwrap();
+        assert_eq!(cfg.interval, 300);
+        assert!(!cfg.guest_enabled());
+    }
+
+    #[test]
+    fn rejects_duplicate_and_reserved_names() {
+        let dup = "[[openstack]]\nname='a'\n[[oci]]\nname='a'\n";
+        assert!(Config::parse(dup).is_err());
+        assert!(Config::parse("[[oci]]\nname='guest'\n").is_err());
+    }
+
+    #[test]
+    fn rejects_unknown_keys() {
+        assert!(Config::parse("intervall = 60").is_err());
+    }
+
+    #[test]
+    fn redacts_urls() {
+        assert_eq!(
+            redact_url("https://ntfy.example.com/secret-topic?auth=x"),
+            "https://ntfy.example.com/…"
+        );
+    }
+}

@@ -1,0 +1,856 @@
+//! The terminal UI: events, resources and expectations. It reads the state
+//! directory (refreshing it every two seconds) and writes acknowledgements
+//! and expectations; the watcher does the polling.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use jiff::Timestamp;
+use ratatui::crossterm::event::{
+    self, Event as CEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{
+    Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Tabs, Wrap,
+};
+use ratatui::{DefaultTerminal, Frame};
+
+use crate::event::{Event, Severity};
+use crate::store::{Expectation, SourceStatus, Store};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Events,
+    Resources,
+    Expectations,
+}
+
+const TABS: [Tab; 3] = [Tab::Events, Tab::Resources, Tab::Expectations];
+
+enum Mode {
+    Normal,
+    Detail { scroll: u16 },
+    Search(String),
+    NewExpectation(String),
+    Help,
+}
+
+struct App {
+    store: Store,
+    tab: Tab,
+    mode: Mode,
+    events: Vec<Event>,
+    acks: BTreeSet<String>,
+    status: BTreeMap<String, SourceStatus>,
+    expectations: Vec<Expectation>,
+    min_severity: Severity,
+    show_acked: bool,
+    filter: String,
+    table: TableState,
+    message: Option<(String, Instant)>,
+    loaded: Instant,
+}
+
+impl App {
+    fn new(store: Store) -> Self {
+        let mut app = App {
+            store,
+            tab: Tab::Events,
+            mode: Mode::Normal,
+            events: Vec::new(),
+            acks: BTreeSet::new(),
+            status: BTreeMap::new(),
+            expectations: Vec::new(),
+            min_severity: Severity::Info,
+            show_acked: true,
+            filter: String::new(),
+            table: TableState::default(),
+            message: None,
+            loaded: Instant::now(),
+        };
+        app.reload();
+        app.table.select(Some(0));
+        app
+    }
+
+    fn reload(&mut self) {
+        let res = (|| -> Result<()> {
+            let mut ev = self.store.load_events()?;
+            ev.reverse(); // newest first
+            self.events = ev;
+            self.acks = self.store.load_acks()?;
+            self.status = self.store.load_status()?;
+            self.expectations = self.store.load_expectations()?;
+            Ok(())
+        })();
+        if let Err(e) = res {
+            self.flash(format!("reading the state failed: {e:#}"));
+        }
+        self.loaded = Instant::now();
+    }
+
+    fn flash(&mut self, m: String) {
+        self.message = Some((m, Instant::now()));
+    }
+
+    fn visible_events(&self) -> Vec<&Event> {
+        let f = self.filter.to_lowercase();
+        self.events
+            .iter()
+            .filter(|e| e.severity >= self.min_severity)
+            .filter(|e| self.show_acked || !self.acks.contains(&e.id))
+            .filter(|e| {
+                f.is_empty()
+                    || [
+                        e.summary.as_str(),
+                        e.kind.as_str(),
+                        e.source.as_str(),
+                        e.resource_label(),
+                        e.actor.as_deref().unwrap_or(""),
+                    ]
+                    .iter()
+                    .any(|s| s.to_lowercase().contains(&f))
+            })
+            .collect()
+    }
+
+    fn resource_rows(&self) -> Vec<(String, crate::store::ResourceRow)> {
+        self.status
+            .iter()
+            .flat_map(|(src, st)| st.resources.iter().map(move |r| (src.clone(), r.clone())))
+            .collect()
+    }
+
+    fn row_count(&self) -> usize {
+        match self.tab {
+            Tab::Events => self.visible_events().len(),
+            Tab::Resources => self.resource_rows().len(),
+            Tab::Expectations => self.expectations.len(),
+        }
+    }
+
+    fn selected_event(&self) -> Option<Event> {
+        let i = self.table.selected()?;
+        self.visible_events().get(i).map(|e| (*e).clone())
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        let n = self.row_count();
+        if n == 0 {
+            self.table.select(None);
+            return;
+        }
+        let cur = self.table.selected().unwrap_or(0) as isize;
+        let next = (cur + delta).clamp(0, n as isize - 1);
+        self.table.select(Some(next as usize));
+    }
+
+    fn clamp_selection(&mut self) {
+        let n = self.row_count();
+        match self.table.selected() {
+            _ if n == 0 => self.table.select(None),
+            None => self.table.select(Some(0)),
+            Some(i) if i >= n => self.table.select(Some(n - 1)),
+            _ => {}
+        }
+    }
+
+    /// Returns true to quit.
+    fn key(&mut self, k: KeyEvent) -> bool {
+        if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
+            return true;
+        }
+        match &mut self.mode {
+            Mode::Help => {
+                self.mode = Mode::Normal;
+                return false;
+            }
+            Mode::Detail { scroll } => {
+                match k.code {
+                    KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+                    KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+                    KeyCode::PageDown => *scroll = scroll.saturating_add(10),
+                    KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
+                    KeyCode::Char('a') => {
+                        self.toggle_ack();
+                    }
+                    _ => self.mode = Mode::Normal,
+                }
+                return false;
+            }
+            Mode::Search(buf) => {
+                match k.code {
+                    KeyCode::Enter => {
+                        self.filter = buf.clone();
+                        self.mode = Mode::Normal;
+                    }
+                    KeyCode::Esc => self.mode = Mode::Normal,
+                    KeyCode::Backspace => {
+                        buf.pop();
+                    }
+                    KeyCode::Char(c) => buf.push(c),
+                    _ => {}
+                }
+                self.clamp_selection();
+                return false;
+            }
+            Mode::NewExpectation(buf) => {
+                match k.code {
+                    KeyCode::Enter => {
+                        let input = buf.clone();
+                        self.mode = Mode::Normal;
+                        self.create_expectation(&input);
+                    }
+                    KeyCode::Esc => self.mode = Mode::Normal,
+                    KeyCode::Backspace => {
+                        buf.pop();
+                    }
+                    KeyCode::Char(c) => buf.push(c),
+                    _ => {}
+                }
+                return false;
+            }
+            Mode::Normal => {}
+        }
+        match k.code {
+            KeyCode::Char('q') | KeyCode::Esc => return true,
+            KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => self.switch_tab(1),
+            KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => self.switch_tab(-1),
+            KeyCode::Char('1') => self.set_tab(Tab::Events),
+            KeyCode::Char('2') => self.set_tab(Tab::Resources),
+            KeyCode::Char('3') => self.set_tab(Tab::Expectations),
+            KeyCode::Down | KeyCode::Char('j') => self.move_by(1),
+            KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
+            KeyCode::PageDown => self.move_by(20),
+            KeyCode::PageUp => self.move_by(-20),
+            KeyCode::Home | KeyCode::Char('g') => self.table.select(Some(0)),
+            KeyCode::End | KeyCode::Char('G') => {
+                let n = self.row_count();
+                self.table.select(n.checked_sub(1));
+            }
+            KeyCode::Char('r') => {
+                self.reload();
+                self.flash("reloaded".into());
+            }
+            KeyCode::Char('n') => self.mode = Mode::NewExpectation(String::new()),
+            _ if self.tab == Tab::Events => self.events_key(k),
+            KeyCode::Char('d') | KeyCode::Delete if self.tab == Tab::Expectations => {
+                if let Some(e) = self
+                    .table
+                    .selected()
+                    .and_then(|i| self.expectations.get(i))
+                    .cloned()
+                {
+                    match self.store.remove_expectation(&e.id) {
+                        Ok(_) => self.flash(format!("removed expectation {}", e.id)),
+                        Err(err) => self.flash(format!("{err:#}")),
+                    }
+                    self.reload();
+                    self.clamp_selection();
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn events_key(&mut self, k: KeyEvent) {
+        match k.code {
+            KeyCode::Enter => {
+                if self.selected_event().is_some() {
+                    self.mode = Mode::Detail { scroll: 0 };
+                }
+            }
+            KeyCode::Char('a') => self.toggle_ack(),
+            KeyCode::Char('A') => {
+                let ids: Vec<String> = self.visible_events().iter().map(|e| e.id.clone()).collect();
+                match self.store.ack(&ids) {
+                    Ok(n) => self.flash(format!("acknowledged {n} events")),
+                    Err(e) => self.flash(format!("{e:#}")),
+                }
+                self.reload();
+                self.clamp_selection();
+            }
+            KeyCode::Char('s') => {
+                self.min_severity = match self.min_severity {
+                    Severity::Info => Severity::Warning,
+                    Severity::Warning => Severity::Critical,
+                    Severity::Critical => Severity::Info,
+                };
+                self.clamp_selection();
+            }
+            KeyCode::Char('u') => {
+                self.show_acked = !self.show_acked;
+                self.clamp_selection();
+            }
+            KeyCode::Char('/') => self.mode = Mode::Search(self.filter.clone()),
+            KeyCode::Char('c') => {
+                self.filter.clear();
+                self.min_severity = Severity::Info;
+                self.show_acked = true;
+                self.clamp_selection();
+            }
+            _ => {}
+        }
+    }
+
+    fn toggle_ack(&mut self) {
+        let Some(ev) = self.selected_event() else {
+            return;
+        };
+        let res = if self.acks.contains(&ev.id) {
+            self.store.unack(std::slice::from_ref(&ev.id))
+        } else {
+            self.store.ack(std::slice::from_ref(&ev.id)).map(|_| ())
+        };
+        if let Err(e) = res {
+            self.flash(format!("{e:#}"));
+        }
+        self.reload();
+        self.clamp_selection();
+    }
+
+    /// Input: `DURATION [resource=GLOB] [kind=GLOB] [reason...]`.
+    fn create_expectation(&mut self, input: &str) {
+        let mut words = input.split_whitespace();
+        let Some(dur) = words.next() else { return };
+        let d = match crate::parse_duration(dur) {
+            Ok(d) => d,
+            Err(e) => return self.flash(format!("{e:#}")),
+        };
+        let mut resource = None;
+        let mut kinds = Vec::new();
+        let mut reason = Vec::new();
+        for w in words {
+            if let Some(r) = w.strip_prefix("resource=") {
+                resource = Some(r.to_string());
+            } else if let Some(k) = w.strip_prefix("kind=") {
+                kinds.push(k.to_string());
+            } else {
+                reason.push(w);
+            }
+        }
+        let now = Timestamp::now();
+        let reason = reason.join(" ");
+        let exp = Expectation {
+            id: crate::event::event_id("expect", &now.to_string(), &reason)[..8].to_string(),
+            from: now,
+            until: now + d,
+            resource,
+            source: None,
+            kinds,
+            reason,
+        };
+        match self.store.add_expectation(exp) {
+            Ok(()) => self.flash(format!("expecting events for {dur}")),
+            Err(e) => self.flash(format!("{e:#}")),
+        }
+        self.reload();
+    }
+
+    fn switch_tab(&mut self, delta: isize) {
+        let i = TABS.iter().position(|t| *t == self.tab).unwrap_or(0) as isize;
+        let n = TABS.len() as isize;
+        self.set_tab(TABS[((i + delta).rem_euclid(n)) as usize]);
+    }
+
+    fn set_tab(&mut self, t: Tab) {
+        self.tab = t;
+        self.table.select(Some(0));
+        self.clamp_selection();
+    }
+}
+
+pub fn run(store: Store) -> Result<()> {
+    let mut terminal = ratatui::init();
+    let res = main_loop(&mut terminal, App::new(store));
+    ratatui::restore();
+    res
+}
+
+fn main_loop(terminal: &mut DefaultTerminal, mut app: App) -> Result<()> {
+    loop {
+        terminal.draw(|f| draw(f, &mut app))?;
+        if event::poll(Duration::from_millis(500))?
+            && let CEvent::Key(k) = event::read()?
+            && k.kind == KeyEventKind::Press
+            && app.key(k)
+        {
+            return Ok(());
+        }
+        if app.loaded.elapsed() > Duration::from_secs(2) {
+            app.reload();
+            app.clamp_selection();
+        }
+    }
+}
+
+fn sev_style(s: Severity) -> Style {
+    match s {
+        Severity::Critical => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+        Severity::Warning => Style::new().fg(Color::Yellow),
+        Severity::Info => Style::new().fg(Color::DarkGray),
+    }
+}
+
+fn draw(f: &mut Frame, app: &mut App) {
+    let [header, tabs, body, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+    ])
+    .areas(f.area());
+
+    draw_header(f, app, header);
+    let titles: Vec<Line> = ["1 Events", "2 Resources", "3 Expectations"]
+        .iter()
+        .map(|t| Line::from(*t))
+        .collect();
+    let idx = TABS.iter().position(|t| *t == app.tab).unwrap_or(0);
+    f.render_widget(
+        Tabs::new(titles)
+            .select(idx)
+            .highlight_style(Style::new().fg(Color::Red).add_modifier(Modifier::BOLD)),
+        tabs,
+    );
+    match app.tab {
+        Tab::Events => draw_events(f, app, body),
+        Tab::Resources => draw_resources(f, app, body),
+        Tab::Expectations => draw_expectations(f, app, body),
+    }
+    draw_footer(f, app, footer);
+
+    match &app.mode {
+        Mode::Detail { scroll } => {
+            if let Some(ev) = app.selected_event() {
+                draw_detail(f, &ev, app.acks.contains(&ev.id), *scroll);
+            }
+        }
+        Mode::Help => draw_help(f),
+        _ => {}
+    }
+}
+
+fn draw_header(f: &mut Frame, app: &App, area: Rect) {
+    let open: Vec<&Event> = app
+        .events
+        .iter()
+        .filter(|e| !app.acks.contains(&e.id))
+        .collect();
+    let crit = open
+        .iter()
+        .filter(|e| e.severity == Severity::Critical)
+        .count();
+    let warn = open
+        .iter()
+        .filter(|e| e.severity == Severity::Warning)
+        .count();
+    let failing = app
+        .status
+        .values()
+        .filter(|s| s.last_error.is_some())
+        .count();
+    let last = app.status.values().filter_map(|s| s.last_poll).max();
+    let mut spans = vec![
+        Span::styled(
+            " ★ maoline ",
+            Style::new()
+                .fg(Color::Yellow)
+                .bg(Color::Red)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(format!("{crit} critical"), sev_style(Severity::Critical)),
+        Span::raw("  "),
+        Span::styled(format!("{warn} warning"), sev_style(Severity::Warning)),
+        Span::raw(format!("  open · {} sources", app.status.len())),
+    ];
+    if failing > 0 {
+        spans.push(Span::styled(
+            format!(" ({failing} failing)"),
+            Style::new().fg(Color::Red),
+        ));
+    }
+    if let Some(t) = last {
+        spans.push(Span::raw(format!(" · last poll {}", ago(t))));
+    } else {
+        spans.push(Span::raw(" · no polls yet: start `maoline watch`"));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn ago(t: Timestamp) -> String {
+    let s = Timestamp::now().duration_since(t).as_secs();
+    match s {
+        ..60 => format!("{s}s ago"),
+        60..3600 => format!("{}m ago", s / 60),
+        3600..86400 => format!("{}h ago", s / 3600),
+        _ => format!("{}d ago", s / 86400),
+    }
+}
+
+fn draw_events(f: &mut Frame, app: &mut App, area: Rect) {
+    let visible = app.visible_events();
+    let rows: Vec<Row> = visible
+        .iter()
+        .map(|e| {
+            let acked = app.acks.contains(&e.id);
+            let mut style = Style::new();
+            if acked {
+                style = style.add_modifier(Modifier::DIM);
+            }
+            Row::new(vec![
+                Cell::from(if acked { " " } else { "●" }).style(sev_style(e.severity)),
+                Cell::from(e.time().strftime("%m-%d %H:%M").to_string()),
+                Cell::from(e.severity.as_str()).style(sev_style(e.severity)),
+                Cell::from(e.source.clone()),
+                Cell::from(e.resource_label().to_string()),
+                Cell::from(e.kind.clone()),
+                Cell::from(format!(
+                    "{}{}",
+                    e.summary,
+                    if e.expected { "  [expected]" } else { "" }
+                )),
+            ])
+            .style(style)
+        })
+        .collect();
+    let mut title = format!(" events ≥ {}", app.min_severity);
+    if !app.show_acked {
+        title.push_str(", open only");
+    }
+    if !app.filter.is_empty() {
+        title.push_str(&format!(", matching {:?}", app.filter));
+    }
+    title.push_str(&format!(" ({}) ", visible.len()));
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(1),
+            Constraint::Length(11),
+            Constraint::Length(8),
+            Constraint::Length(10),
+            Constraint::Length(18),
+            Constraint::Length(24),
+            Constraint::Min(20),
+        ],
+    )
+    .header(
+        Row::new([
+            "", "time", "severity", "source", "resource", "kind", "summary",
+        ])
+        .style(Style::new().add_modifier(Modifier::BOLD)),
+    )
+    .block(Block::new().borders(Borders::TOP).title(title))
+    .row_highlight_style(Style::new().bg(Color::Rgb(60, 20, 20)));
+    f.render_stateful_widget(table, area, &mut app.table);
+}
+
+fn draw_resources(f: &mut Frame, app: &mut App, area: Rect) {
+    let [sources, resources] = Layout::vertical([
+        Constraint::Length(app.status.len() as u16 + 2),
+        Constraint::Min(3),
+    ])
+    .areas(area);
+    let rows: Vec<Row> = app
+        .status
+        .iter()
+        .map(|(name, s)| {
+            let (state, style) = match (&s.last_error, s.last_ok) {
+                (Some(e), _) => (
+                    format!("failing ({}x): {e}", s.consecutive_failures),
+                    Style::new().fg(Color::Red),
+                ),
+                (None, Some(t)) => (format!("ok {}", ago(t)), Style::new().fg(Color::Green)),
+                (None, None) => ("never polled".into(), Style::new()),
+            };
+            Row::new(vec![
+                Cell::from(name.clone()),
+                Cell::from(s.summary.clone().unwrap_or_default()),
+                Cell::from(state).style(style),
+            ])
+        })
+        .collect();
+    f.render_widget(
+        Table::new(
+            rows,
+            [
+                Constraint::Length(16),
+                Constraint::Length(32),
+                Constraint::Min(20),
+            ],
+        )
+        .block(Block::new().borders(Borders::TOP).title(" sources ")),
+        sources,
+    );
+    let rows: Vec<Row> = app
+        .resource_rows()
+        .into_iter()
+        .map(|(src, r)| Row::new(vec![src, r.name, r.state, r.location, r.id]))
+        .collect();
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(12),
+            Constraint::Length(24),
+            Constraint::Length(22),
+            Constraint::Length(24),
+            Constraint::Min(20),
+        ],
+    )
+    .header(
+        Row::new(["source", "name", "state", "location", "id"])
+            .style(Style::new().add_modifier(Modifier::BOLD)),
+    )
+    .block(
+        Block::new()
+            .borders(Borders::TOP)
+            .title(" watched resources "),
+    )
+    .row_highlight_style(Style::new().bg(Color::Rgb(60, 20, 20)));
+    f.render_stateful_widget(table, resources, &mut app.table);
+}
+
+fn draw_expectations(f: &mut Frame, app: &mut App, area: Rect) {
+    let now = Timestamp::now();
+    let rows: Vec<Row> = app
+        .expectations
+        .iter()
+        .map(|e| {
+            let state = if e.is_active(now) {
+                "active"
+            } else if e.until < now {
+                "ended"
+            } else {
+                "pending"
+            };
+            Row::new(vec![
+                e.id.clone(),
+                state.to_string(),
+                e.until.strftime("%Y-%m-%d %H:%M").to_string(),
+                e.resource.clone().unwrap_or_else(|| "*".into()),
+                if e.kinds.is_empty() {
+                    "*".into()
+                } else {
+                    e.kinds.join(",")
+                },
+                e.reason.clone(),
+            ])
+        })
+        .collect();
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(9),
+            Constraint::Length(8),
+            Constraint::Length(17),
+            Constraint::Length(20),
+            Constraint::Length(20),
+            Constraint::Min(10),
+        ],
+    )
+    .header(
+        Row::new(["id", "state", "until", "resource", "kinds", "reason"])
+            .style(Style::new().add_modifier(Modifier::BOLD)),
+    )
+    .block(
+        Block::new()
+            .borders(Borders::TOP)
+            .title(" expectations (n: new, d: delete) "),
+    )
+    .row_highlight_style(Style::new().bg(Color::Rgb(60, 20, 20)));
+    f.render_stateful_widget(table, area, &mut app.table);
+}
+
+fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
+    let line = match &app.mode {
+        Mode::Search(buf) => Line::from(vec![
+            Span::styled("/", Style::new().fg(Color::Yellow)),
+            Span::raw(buf.clone()),
+            Span::raw("▏"),
+        ]),
+        Mode::NewExpectation(buf) => Line::from(vec![
+            Span::styled("expect for: ", Style::new().fg(Color::Yellow)),
+            Span::raw(buf.clone()),
+            Span::raw("▏"),
+            Span::styled(
+                "  e.g. 2h resource=web-* kind=instance.* kernel update",
+                Style::new().fg(Color::DarkGray),
+            ),
+        ]),
+        _ => match &app.message {
+            Some((m, t)) if t.elapsed() < Duration::from_secs(4) => Line::from(m.clone()),
+            _ => Line::from(Span::styled(
+                "q quit · ? help · tab switch · enter details · a ack · A ack all · s severity · u open only · / search · n expect",
+                Style::new().fg(Color::DarkGray),
+            )),
+        },
+    };
+    f.render_widget(Paragraph::new(line), area);
+}
+
+fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let w = w.min(area.width.saturating_sub(2));
+    let h = h.min(area.height.saturating_sub(2));
+    Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    )
+}
+
+fn draw_detail(f: &mut Frame, ev: &Event, acked: bool, scroll: u16) {
+    let area = centered(f.area(), 110, 40);
+    let mut lines = vec![
+        Line::from(Span::styled(ev.summary.clone(), sev_style(ev.severity))),
+        Line::raw(""),
+        Line::raw(format!("id        {}", ev.id)),
+        Line::raw(format!("kind      {}", ev.kind)),
+        Line::raw(format!(
+            "severity  {}{}",
+            ev.severity,
+            if ev.expected { " (expected)" } else { "" }
+        )),
+        Line::raw(format!("source    {}", ev.source)),
+        Line::raw(format!(
+            "resource  {} {}",
+            ev.resource_name.as_deref().unwrap_or(""),
+            ev.resource_id.as_deref().unwrap_or("")
+        )),
+        Line::raw(format!(
+            "actor     {}{}",
+            ev.actor.as_deref().unwrap_or("-"),
+            if ev.trusted_actor { " (trusted)" } else { "" }
+        )),
+        Line::raw(format!(
+            "occurred  {}",
+            ev.occurred_at.map_or("-".into(), |t| t.to_string())
+        )),
+        Line::raw(format!("observed  {}", ev.observed_at)),
+        Line::raw(format!(
+            "status    {}",
+            if acked { "acknowledged" } else { "open" }
+        )),
+        Line::raw(""),
+    ];
+    if !ev.details.is_null() {
+        let pretty = serde_json::to_string_pretty(&ev.details).unwrap_or_default();
+        lines.extend(pretty.lines().map(|l| Line::raw(l.to_string())));
+    }
+    f.render_widget(Clear, area);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0))
+            .block(Block::bordered().title(" event (a: ack, j/k: scroll, any other key: close) ")),
+        area,
+    );
+}
+
+fn draw_help(f: &mut Frame) {
+    let area = centered(f.area(), 70, 24);
+    let text = "\
+ tab, h/l, 1-3   switch between Events, Resources, Expectations
+ j/k, ↑/↓        move; g/G first/last; PgUp/PgDn
+ enter           event details (raw provider data)
+ a               acknowledge / reopen the event
+ A               acknowledge every event shown
+ s               cycle the minimum severity
+ u               show only open (unacknowledged) events
+ /               search; c clears every filter
+ n               new expectation: DURATION [resource=GLOB]
+                 [kind=GLOB] [reason], e.g. 2h kind=guest.* reboot
+ d               delete the selected expectation
+ r               reload now (it reloads every 2 seconds)
+ q, esc          quit
+
+ The TUI only reads what `maoline watch` records; it does not
+ poll the clouds itself.";
+    f.render_widget(Clear, area);
+    f.render_widget(
+        Paragraph::new(text).block(Block::bordered().title(" ★ help ")),
+        area,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn buffer_text(t: &Terminal<TestBackend>) -> String {
+        t.backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn renders_every_tab_and_popup() {
+        let dir = std::env::temp_dir().join(format!("maoline-tui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        store
+            .append_events(&[
+                Event::new(
+                    "prod",
+                    "instance.action",
+                    Severity::Critical,
+                    "1",
+                    "live-migration on web-01".into(),
+                )
+                .resource("id-1", Some("web-01"))
+                .details(serde_json::json!({"action": "live-migration"})),
+                Event::new(
+                    "guest",
+                    "guest.reboot",
+                    Severity::Info,
+                    "2",
+                    "rebooted".into(),
+                ),
+            ])
+            .unwrap();
+        let mut app = App::new(store);
+        let mut term = Terminal::new(TestBackend::new(140, 30)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let text = buffer_text(&term);
+        assert!(text.contains("live-migration on web-01"));
+        assert!(text.contains("1 critical"));
+
+        // Newest first: the critical event is the second row.
+        app.key(KeyEvent::from(KeyCode::Char('j')));
+        app.key(KeyEvent::from(KeyCode::Enter));
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(buffer_text(&term).contains("\"action\": \"live-migration\""));
+        app.key(KeyEvent::from(KeyCode::Char('a')));
+        app.key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.acks.len(), 1);
+
+        for c in ['2', '3', '?'] {
+            app.key(KeyEvent::from(KeyCode::Char(c)));
+            term.draw(|f| draw(f, &mut app)).unwrap();
+        }
+        app.key(KeyEvent::from(KeyCode::Esc));
+        app.key(KeyEvent::from(KeyCode::Char('n')));
+        for c in "1h kind=guest.* test run".chars() {
+            app.key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        app.key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(app.expectations.len(), 1);
+        assert_eq!(app.expectations[0].kinds, vec!["guest.*".to_string()]);
+        // A tiny terminal must not panic.
+        let mut small = Terminal::new(TestBackend::new(20, 5)).unwrap();
+        small.draw(|f| draw(f, &mut app)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
