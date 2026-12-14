@@ -151,6 +151,16 @@ pub struct OpenStackConfig {
     /// Watch Cinder snapshots and attachments.
     #[serde(default = "yes")]
     pub volumes: bool,
+    /// Skip resources by name (globs).
+    #[serde(default)]
+    pub exclude_names: Vec<String>,
+    /// Skip resources by tag: `key` or `key=value` (globs).
+    #[serde(default)]
+    pub exclude_tags: Vec<String>,
+    /// Instance actions (globs) that copy or expose a server: critical when
+    /// someone else does them.
+    #[serde(default = "default_sensitive_actions")]
+    pub sensitive_actions: Vec<String>,
     /// Nova API microversion (2.58 adds `changes-since` to instance actions).
     #[serde(default = "default_compute_microversion")]
     pub compute_microversion: String,
@@ -194,12 +204,35 @@ pub struct OciConfig {
     /// Audit event types (glob) that are dropped, e.g. noisy services.
     #[serde(default)]
     pub ignore_event_types: Vec<String>,
+    /// Skip resources by name (globs).
+    #[serde(default)]
+    pub exclude_names: Vec<String>,
+    /// Skip resources by tag: `key` or `key=value` (globs).
+    #[serde(default)]
+    pub exclude_tags: Vec<String>,
+    /// Audit event names (globs) that copy, expose or take apart an
+    /// instance: critical when someone else does them.
+    #[serde(default = "default_sensitive_events")]
+    pub sensitive_events: Vec<String>,
     /// Report read-only (GET/HEAD) audit events too.
     #[serde(default)]
     pub include_reads: bool,
     /// Minutes re-read on every poll, since audit events can arrive late.
     #[serde(default = "default_audit_overlap")]
     pub audit_overlap_minutes: u64,
+}
+
+fn default_sensitive_actions() -> Vec<String> {
+    crate::sources::openstack::SENSITIVE_ACTIONS
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+fn default_sensitive_events() -> Vec<String> {
+    crate::sources::oci::SENSITIVE_EVENTS
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 fn default_oci_profile() -> String {
@@ -230,6 +263,12 @@ pub struct WasabiConfig {
     /// Only these buckets (glob patterns). Empty: every bucket.
     #[serde(default)]
     pub buckets: Vec<String>,
+    /// Skip buckets by name (globs).
+    #[serde(default)]
+    pub exclude_names: Vec<String>,
+    /// Skip buckets by tag: `key` or `key=value` (globs).
+    #[serde(default)]
+    pub exclude_tags: Vec<String>,
     /// Count each bucket's objects and bytes to notice mass deletion.
     #[serde(default = "yes")]
     pub usage: bool,
@@ -242,6 +281,17 @@ pub struct WasabiConfig {
     /// Report a bucket that shrank by more than this many percent.
     #[serde(default = "default_shrink_percent")]
     pub shrink_percent: f64,
+    /// Shrinking by more than this many percent is critical.
+    #[serde(default = "default_shrink_critical_percent")]
+    pub shrink_critical_percent: f64,
+    /// S3 endpoint host; `{region}` is replaced by a bucket's region.
+    #[serde(default = "default_wasabi_endpoint")]
+    pub endpoint: String,
+    /// IAM endpoint host and the region it signs as.
+    #[serde(default = "default_wasabi_iam_endpoint")]
+    pub iam_endpoint: String,
+    #[serde(default = "default_wasabi_region")]
+    pub iam_region: String,
     /// Watch IAM users, their access keys, groups and policies.
     #[serde(default = "yes")]
     pub iam: bool,
@@ -261,6 +311,15 @@ fn default_max_objects() -> u64 {
 }
 fn default_shrink_percent() -> f64 {
     20.0
+}
+fn default_shrink_critical_percent() -> f64 {
+    50.0
+}
+fn default_wasabi_endpoint() -> String {
+    "s3.{region}.wasabisys.com".into()
+}
+fn default_wasabi_iam_endpoint() -> String {
+    "iam.wasabisys.com".into()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -390,11 +449,13 @@ impl Config {
             bail!("interval must be at least 30 seconds");
         }
         for w in &self.wasabi {
-            if !(0.0..100.0).contains(&w.shrink_percent) {
-                bail!(
-                    "wasabi {:?}: shrink_percent must be between 0 and 100",
-                    w.name
-                );
+            for (key, v) in [
+                ("shrink_percent", w.shrink_percent),
+                ("shrink_critical_percent", w.shrink_critical_percent),
+            ] {
+                if !(0.0..=100.0).contains(&v) {
+                    bail!("wasabi {:?}: {key} must be between 0 and 100", w.name);
+                }
             }
         }
         if let Some(w) = &self.web {

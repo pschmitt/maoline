@@ -79,3 +79,22 @@ ignore_event_types = ["com.oraclecloud.cloudguard.*"]
 ```
 
 The event type is in every event's details (`maoline show ID`).
+
+## Skipping resources
+
+Discovery is the default: without `instances`, every instance the credentials can
+see is watched, and new ones are picked up on the next poll. Skip
+ephemeral ones (build VMs, test instances) by name or tag:
+
+```toml
+exclude_names = ["ci-*"]
+exclude_tags = ["ephemeral", "Operations.env=test*"]
+```
+
+A tag pattern is `key` (the tag is there) or `key=value`; both are globs.
+Freeform tags are `key=value`, defined tags `namespace.key=value`. Audit events and maintenance of skipped instances are dropped. A skipped instance is not reported at all, not even when it goes
+away.
+
+The audit events that count as copying or exposing an instance (the list
+above the severity table) are the default of `sensitive_events`; set it to
+your own list (globs) to change them.

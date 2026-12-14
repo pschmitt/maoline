@@ -39,6 +39,9 @@ One table per project. See [OpenStack](openstack.md).
 | `servers` | `[]` (all) | Server ids or names to watch |
 | `volumes` | `true` | Watch Cinder snapshots and attachments |
 | `compute_microversion` | `"2.58"` | Nova microversion |
+| `exclude_names` | `[]` | Skip servers by name (globs) |
+| `exclude_tags` | `[]` | Skip servers by tag: `key` or `key=value` (globs); server tags and metadata |
+| `sensitive_actions` | see [OpenStack](openstack.md) | Instance actions (globs) that are critical when someone else does them |
 
 Explicit keys override the values from clouds.yaml.
 
@@ -59,6 +62,9 @@ One table per tenancy and region. See [OCI](oci.md).
 | `ignore_event_types` | `[]` | Audit event types (globs) to drop |
 | `include_reads` | `false` | Also report GET and HEAD calls |
 | `audit_overlap_minutes` | `30` | Minutes re-read on every poll, for late audit events |
+| `exclude_names` | `[]` | Skip instances by name (globs) |
+| `exclude_tags` | `[]` | Skip instances by tag: `key` or `key=value` (globs); freeform tags and defined tags as `namespace.key` |
+| `sensitive_events` | see [OCI](oci.md) | Audit event names (globs) that are critical when someone else does them |
 
 ## `[[wasabi]]`
 
@@ -77,6 +83,11 @@ One table per Wasabi account. See [Wasabi](wasabi.md).
 | `usage_interval_minutes` | `60` | Minutes between two counts of a bucket |
 | `max_objects` | `1000000` | Buckets with more objects are not counted |
 | `shrink_percent` | `20` | Report a bucket that shrank by more than this |
+| `shrink_critical_percent` | `50` | Shrinking by more than this is critical |
+| `exclude_names` | `[]` | Skip buckets by name (globs) |
+| `exclude_tags` | `[]` | Skip buckets by tag: `key` or `key=value` (globs); bucket tags (read only when set) |
+| `endpoint` | `"s3.{region}.wasabisys.com"` | S3 endpoint host; `{region}` is the bucket's region |
+| `iam_endpoint`, `iam_region` | `"iam.wasabisys.com"`, `"us-east-1"` | IAM endpoint and the region it signs as |
 | `iam` | `true` | Watch IAM users, access keys, groups and policies |
 
 ## `[guest]`

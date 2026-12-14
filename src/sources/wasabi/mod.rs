@@ -24,10 +24,6 @@ use crate::store::ResourceRow;
 use sign::{Credentials, EMPTY_SHA256, mask_key};
 use xml::Node;
 
-/// Wasabi's IAM lives in one place and signs as us-east-1.
-const IAM_HOST: &str = "iam.wasabisys.com";
-const IAM_REGION: &str = "us-east-1";
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WasabiState {
     #[serde(default)]
@@ -101,6 +97,8 @@ pub struct BucketObs {
 #[derive(Debug, Clone, Default)]
 pub struct Observed {
     pub buckets: Vec<BucketObs>,
+    /// Buckets skipped by `exclude_names`/`exclude_tags`.
+    pub excluded: BTreeSet<String>,
     /// `None` when IAM is off or could not be read.
     pub users: Option<BTreeMap<String, UserSnap>>,
 }
@@ -109,6 +107,8 @@ pub struct Ctx<'a> {
     pub source: &'a str,
     /// Shrinking by more than this (percent) is reported.
     pub shrink_percent: f64,
+    /// ... and by more than this, critical.
+    pub shrink_critical_percent: f64,
 }
 
 fn hash(s: &str) -> String {
@@ -309,7 +309,7 @@ pub fn diff(
                         && (nu.bytes as f64) < ou.bytes as f64 * (1.0 - ctx.shrink_percent / 100.0)
                     {
                         let lost = 100.0 * (1.0 - nu.bytes as f64 / ou.bytes as f64);
-                        let sev = if nu.bytes * 2 < ou.bytes {
+                        let sev = if lost > ctx.shrink_critical_percent {
                             Severity::Critical
                         } else {
                             Severity::Warning
@@ -338,7 +338,7 @@ pub fn diff(
     }
     if report {
         for (name, o) in &prev.buckets {
-            if !next.buckets.contains_key(name) {
+            if !next.buckets.contains_key(name) && !obs.excluded.contains(name) {
                 events.push(
                     Event::new(
                         src,
@@ -471,6 +471,7 @@ struct ApiError {
 
 pub struct Wasabi {
     cfg: WasabiConfig,
+    exclude: crate::sources::Exclude,
     client: reqwest::blocking::Client,
     creds: Credentials,
 }
@@ -496,6 +497,7 @@ impl Wasabi {
             }
         };
         Ok(Wasabi {
+            exclude: crate::sources::Exclude::new(&cfg.exclude_names, &cfg.exclude_tags),
             client: http_client(Duration::from_secs(60))?,
             cfg,
             creds,
@@ -569,13 +571,13 @@ impl Wasabi {
         }))
     }
 
-    fn s3_host(region: &str) -> String {
-        format!("s3.{region}.wasabisys.com")
+    fn s3_host(&self, region: &str) -> String {
+        self.cfg.endpoint.replace("{region}", region)
     }
 
     /// GET on S3; non-2xx is an error.
     fn s3(&self, region: &str, path: &str, query: &[(&str, &str)]) -> Result<Node> {
-        match self.get(&Self::s3_host(region), region, "s3", path, query)? {
+        match self.get(&self.s3_host(region), region, "s3", path, query)? {
             Ok(body) => xml::parse(&body),
             Err(e) => bail!("GET {path} returned {} {}", e.status, e.code),
         }
@@ -589,7 +591,7 @@ impl Wasabi {
         query: &[(&str, &str)],
         absent: &[&str],
     ) -> Result<Option<String>> {
-        match self.get(&Self::s3_host(region), region, "s3", path, query)? {
+        match self.get(&self.s3_host(region), region, "s3", path, query)? {
             Ok(body) => Ok(Some(body)),
             Err(e) if absent.contains(&e.code.as_str()) || e.status == 404 => Ok(None),
             Err(e) => bail!("GET {path}?{} returned {} {}", query[0].0, e.status, e.code),
@@ -605,14 +607,37 @@ impl Wasabi {
                 .any(|p| glob_match::glob_match(p, bucket))
     }
 
-    fn bucket(&self, name: &str, created: &str, prev: Option<&BucketSnap>) -> Result<BucketObs> {
-        let path = format!("/{}", sign::uri_encode(name));
+    /// A bucket's region: the home region's endpoint answers for all.
+    fn region(&self, path: &str, prev: Option<&BucketSnap>) -> String {
         let home_region = &self.cfg.region;
-        let region = match self.s3(home_region, &path, &[("location", "")]) {
+        match self.s3(home_region, path, &[("location", "")]) {
             Ok(n) if !n.text.is_empty() => n.text,
+            // An empty constraint is S3's original region.
             Ok(_) => "us-east-1".to_string(),
             Err(_) => prev.map_or(home_region.clone(), |p| p.region.clone()),
-        };
+        }
+    }
+
+    /// A bucket's tags; none when it has no tag set.
+    fn tags(&self, region: &str, path: &str) -> Result<BTreeMap<String, String>> {
+        let body = self.s3_optional(region, path, &[("tagging", "")], &["NoSuchTagSet"])?;
+        let mut out = BTreeMap::new();
+        if let Some(b) = body {
+            for t in xml::parse(&b)?.path(&["TagSet", "Tag"]) {
+                out.insert(t.text_of("Key").to_string(), t.text_of("Value").to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    fn bucket(
+        &self,
+        name: &str,
+        created: &str,
+        region: String,
+        prev: Option<&BucketSnap>,
+    ) -> Result<BucketObs> {
+        let path = format!("/{}", sign::uri_encode(name));
         let mut b = BucketObs {
             name: name.to_string(),
             region: region.clone(),
@@ -697,7 +722,7 @@ impl Wasabi {
     fn iam(&self, action: &str, params: &[(&str, &str)]) -> Result<Node> {
         let mut q = vec![("Action", action), ("Version", "2010-05-08")];
         q.extend_from_slice(params);
-        match self.get(IAM_HOST, IAM_REGION, "iam", "/", &q)? {
+        match self.get(&self.cfg.iam_endpoint, &self.cfg.iam_region, "iam", "/", &q)? {
             Ok(body) => xml::parse(&body),
             Err(e) => bail!("IAM {action} returned {} {}", e.status, e.code),
         }
@@ -778,11 +803,20 @@ impl Wasabi {
             if name.is_empty() || !self.watched(name) {
                 continue;
             }
-            obs.buckets.push(self.bucket(
-                name,
-                b.text_of("CreationDate"),
-                prev.buckets.get(name),
-            )?);
+            let path = format!("/{}", sign::uri_encode(name));
+            let old = prev.buckets.get(name);
+            let region = self.region(&path, old);
+            let tags = if self.exclude.by_tags() {
+                self.tags(&region, &path)?
+            } else {
+                BTreeMap::new()
+            };
+            if self.exclude.matches(name, &tags) {
+                obs.excluded.insert(name.to_string());
+                continue;
+            }
+            obs.buckets
+                .push(self.bucket(name, b.text_of("CreationDate"), region, old)?);
         }
         if self.cfg.iam {
             // A key without IAM rights still watches the buckets.
@@ -846,6 +880,7 @@ impl Source for Wasabi {
         let ctx = Ctx {
             source: &self.cfg.name,
             shrink_percent: self.cfg.shrink_percent,
+            shrink_critical_percent: self.cfg.shrink_critical_percent,
         };
         let (events, next) = diff(&prev, &obs, &ctx, Timestamp::now());
         let mut resources: Vec<ResourceRow> = next
@@ -975,6 +1010,7 @@ mod tests {
         let ctx = Ctx {
             source: "wasabi",
             shrink_percent: 20.0,
+            shrink_critical_percent: 50.0,
         };
         diff(prev, obs, &ctx, Timestamp::now())
     }
@@ -988,6 +1024,7 @@ mod tests {
     #[test]
     fn baseline_then_changes() {
         let first = Observed {
+            excluded: BTreeSet::new(),
             buckets: vec![bucket("a"), bucket("b")],
             users: Some(
                 [(
@@ -1019,6 +1056,7 @@ mod tests {
         ]);
         u.policies = vec!["admin".into()];
         let obs = Observed {
+            excluded: BTreeSet::new(),
             buckets: vec![a, c],
             users: Some(
                 [
@@ -1058,6 +1096,7 @@ mod tests {
         let (_, st) = run(
             &WasabiState::default(),
             &Observed {
+                excluded: BTreeSet::new(),
                 buckets: vec![bucket("a")],
                 users: Some(BTreeMap::new()),
             },
@@ -1070,6 +1109,7 @@ mod tests {
         let (ev, st2) = run(
             &st,
             &Observed {
+                excluded: BTreeSet::new(),
                 buckets: vec![a],
                 users: None,
             },
@@ -1084,6 +1124,7 @@ mod tests {
         let (_, st) = run(
             &WasabiState::default(),
             &Observed {
+                excluded: BTreeSet::new(),
                 buckets: vec![bucket("a")],
                 users: None,
             },
@@ -1097,6 +1138,7 @@ mod tests {
         let (ev, _) = run(
             &st,
             &Observed {
+                excluded: BTreeSet::new(),
                 buckets: vec![a],
                 users: None,
             },
@@ -1126,5 +1168,25 @@ mod tests {
         assert!(!policy_public(
             r#"{"Statement":{"Effect":"Deny","Principal":"*"}}"#
         ));
+    }
+
+    #[test]
+    fn excluded_bucket_is_not_gone() {
+        let (_, st) = run(
+            &WasabiState::default(),
+            &Observed {
+                buckets: vec![bucket("a")],
+                ..Default::default()
+            },
+        );
+        let (ev, st2) = run(
+            &st,
+            &Observed {
+                excluded: ["a".to_string()].into(),
+                ..Default::default()
+            },
+        );
+        assert!(ev.is_empty(), "{ev:?}");
+        assert!(st2.buckets.is_empty());
     }
 }

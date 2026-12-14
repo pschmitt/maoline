@@ -19,7 +19,8 @@ use crate::store::ResourceRow;
 
 /// Audit event names that copy, expose, move or take apart an instance or
 /// its disks.
-const SENSITIVE_EVENTS: &[&str] = &[
+/// Default for `sensitive_events`.
+pub const SENSITIVE_EVENTS: &[&str] = &[
     "InstanceAction",
     "TerminateInstance",
     "UpdateInstance",
@@ -84,6 +85,8 @@ pub struct Observed {
     pub instances: Vec<InstanceObs>,
     /// `None` when the maintenance API could not be read.
     pub maintenance: Option<Vec<Value>>,
+    /// Instances skipped by `exclude_names`/`exclude_tags`.
+    pub excluded: BTreeSet<String>,
     pub audit: Vec<Value>,
     pub audit_window_end: Option<Timestamp>,
 }
@@ -96,6 +99,11 @@ pub struct Ctx<'a> {
     pub include_reads: bool,
     /// Watched instance ids; empty: every resource in the compartments.
     pub watched_ids: &'a BTreeSet<String>,
+    /// Instances skipped by `exclude_names`/`exclude_tags`.
+    pub excluded_ids: &'a BTreeSet<String>,
+    /// Audit event names (globs) that copy, expose or take apart an
+    /// instance.
+    pub sensitive: &'a [String],
     pub overlap: SignedDuration,
 }
 
@@ -125,6 +133,9 @@ impl Ctx<'_> {
             return None;
         }
         let resource_id = str_field(data, "resourceId");
+        if resource_id.is_some_and(|r| self.excluded_ids.contains(r)) {
+            return None;
+        }
         if !self.watched_ids.is_empty()
             && !resource_id.is_some_and(|r| self.watched_ids.contains(r))
         {
@@ -143,7 +154,12 @@ impl Ctx<'_> {
         } else if principal_id.is_none() && principal_name.is_none() {
             // No principal: Oracle's own services.
             Severity::Warning
-        } else if SENSITIVE_EVENTS.contains(&name) && !failed {
+        } else if !failed
+            && self
+                .sensitive
+                .iter()
+                .any(|p| glob_match::glob_match(p, name))
+        {
             Severity::Critical
         } else {
             Severity::Warning
@@ -259,7 +275,10 @@ pub fn diff(prev: &OciState, obs: &Observed, ctx: &Ctx, now: Timestamp) -> (Vec<
     }
     if report {
         for (id, o) in &prev.instances {
-            if !next.instances.contains_key(id) && o.state != "TERMINATED" {
+            if !next.instances.contains_key(id)
+                && o.state != "TERMINATED"
+                && !obs.excluded.contains(id)
+            {
                 events.push(
                     Event::new(
                         ctx.source,
@@ -281,7 +300,9 @@ pub fn diff(prev: &OciState, obs: &Observed, ctx: &Ctx, now: Timestamp) -> (Vec<
                     continue;
                 };
                 let inst = str_field(m, "instanceId").unwrap_or("-");
-                if !ctx.watched_ids.is_empty() && !ctx.watched_ids.contains(inst) {
+                if (!ctx.watched_ids.is_empty() && !ctx.watched_ids.contains(inst))
+                    || ctx.excluded_ids.contains(inst)
+                {
                     continue;
                 }
                 let state = str_field(m, "lifecycleState").unwrap_or("?").to_string();
@@ -345,6 +366,7 @@ pub fn diff(prev: &OciState, obs: &Observed, ctx: &Ctx, now: Timestamp) -> (Vec<
 
 pub struct Oci {
     cfg: OciConfig,
+    exclude: crate::sources::Exclude,
     client: reqwest::blocking::Client,
     profile: sign::Profile,
     signer: sign::Signer,
@@ -366,6 +388,7 @@ impl Oci {
         let key_file: Option<PathBuf> = cfg.key_file.clone();
         let signer = sign::Signer::new(&profile, key_file.as_deref())?;
         Ok(Oci {
+            exclude: crate::sources::Exclude::new(&cfg.exclude_names, &cfg.exclude_tags),
             client: http_client(Duration::from_secs(60))?,
             cfg,
             profile,
@@ -463,6 +486,13 @@ impl Oci {
                 let id = str_field(&i, "id").unwrap_or_default().to_string();
                 let name = str_field(&i, "displayName").unwrap_or_default().to_string();
                 if id.is_empty() || !self.watched(&id, &name) {
+                    continue;
+                }
+                let mut tags = BTreeMap::new();
+                crate::sources::json_tags(&i["freeformTags"], &mut tags);
+                crate::sources::json_tags(&i["definedTags"], &mut tags);
+                if self.exclude.matches(&name, &tags) {
+                    obs.excluded.insert(id);
                     continue;
                 }
                 let mut facts = BTreeMap::new();
@@ -566,6 +596,8 @@ impl Source for Oci {
             ignore_event_types: &self.cfg.ignore_event_types,
             include_reads: self.cfg.include_reads,
             watched_ids: &watched_ids,
+            excluded_ids: &obs.excluded,
+            sensitive: &self.cfg.sensitive_events,
             overlap: SignedDuration::from_mins(self.cfg.audit_overlap_minutes as i64),
         };
         let (events, next) = diff(&prev, &obs, &ctx, Timestamp::now());
@@ -637,6 +669,7 @@ mod tests {
     fn run(prev: &OciState, obs: &Observed) -> (Vec<Event>, OciState) {
         let trusted: BTreeSet<String> = ["me".to_string()].into();
         let none = BTreeSet::new();
+        let sensitive: Vec<String> = SENSITIVE_EVENTS.iter().map(|s| s.to_string()).collect();
         let ctx = Ctx {
             source: "oci",
             trusted_ids: &trusted,
@@ -644,6 +677,8 @@ mod tests {
             ignore_event_types: &["*.ignored*".to_string()],
             include_reads: false,
             watched_ids: &none,
+            excluded_ids: &obs.excluded,
+            sensitive: &sensitive,
             overlap: SignedDuration::from_mins(30),
         };
         diff(prev, obs, &ctx, Timestamp::now())
@@ -674,6 +709,7 @@ mod tests {
                 audit("a5", "ExportImage", None, "POST"),
             ],
             audit_window_end: Some(Timestamp::now()),
+            excluded: BTreeSet::new(),
         };
         let (ev, st2) = run(&st, &obs);
         let find = |k: &str| ev.iter().filter(|e| e.kind == k).collect::<Vec<_>>();
@@ -711,5 +747,25 @@ mod tests {
         assert_eq!(ev.len(), 1);
         assert_eq!(ev[0].kind, "instance.gone");
         assert_eq!(ev[0].severity, Severity::Critical);
+    }
+
+    #[test]
+    fn excluded_instance_is_silent() {
+        let (_, st) = run(
+            &OciState::default(),
+            &Observed {
+                instances: vec![inst("i1", "RUNNING", "")],
+                ..Default::default()
+            },
+        );
+        let (ev, _) = run(
+            &st,
+            &Observed {
+                excluded: ["i1".to_string()].into(),
+                audit: vec![audit("a1", "InstanceAction", Some("stranger"), "POST")],
+                ..Default::default()
+            },
+        );
+        assert!(ev.is_empty(), "{ev:?}");
     }
 }

@@ -84,3 +84,22 @@ Most clouds let project members (and readers) list the instance actions of
 their servers. Some providers restrict it. If maoline reports `403` for
 `os-instance-actions`, ask the provider: an operator who hides this from
 you is an answer in itself.
+
+## Skipping resources
+
+Discovery is the default: without `servers`, every server the credentials can
+see is watched, and new ones are picked up on the next poll. Skip
+ephemeral ones (build VMs, test servers) by name or tag:
+
+```toml
+exclude_names = ["ci-*"]
+exclude_tags = ["rworker-kind", "env=test*"]
+```
+
+A tag pattern is `key` (the tag is there) or `key=value`; both are globs.
+Server tags count as keys without a value, server metadata as `key=value`. Volumes attached only to skipped servers are skipped too. A skipped server is not reported at all, not even when it goes
+away.
+
+The instance actions that count as copying or exposing a server
+(`createImage`, `createBackup`, `rescue`, ...) are the default of
+`sensitive_actions`; set it to your own list (globs) to change them.

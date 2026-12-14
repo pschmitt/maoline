@@ -4,6 +4,7 @@
 //! The first poll of a source only records a baseline and reports nothing,
 //! so starting maoline on an old project does not replay its history.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -69,4 +70,95 @@ pub fn excerpt(s: &str) -> String {
     }
     let cut: String = s.chars().take(300).collect();
     format!("{cut}…")
+}
+
+/// Resources a source skips: by name (globs) or by tag (`key` or
+/// `key=value`, both globs). Tags are whatever the provider attaches:
+/// OpenStack tags and metadata, OCI freeform and defined tags
+/// (`namespace.key`), bucket tags.
+#[derive(Debug, Clone, Default)]
+pub struct Exclude {
+    names: Vec<String>,
+    tags: Vec<String>,
+}
+
+impl Exclude {
+    pub fn new(names: &[String], tags: &[String]) -> Self {
+        Exclude {
+            names: names.to_vec(),
+            tags: tags.to_vec(),
+        }
+    }
+
+    /// Whether tags matter at all (fetching them may cost a request).
+    pub fn by_tags(&self) -> bool {
+        !self.tags.is_empty()
+    }
+
+    pub fn matches(&self, name: &str, tags: &BTreeMap<String, String>) -> bool {
+        self.names.iter().any(|p| glob_match::glob_match(p, name))
+            || self.tags.iter().any(|p| match p.split_once('=') {
+                Some((k, v)) => tags
+                    .iter()
+                    .any(|(tk, tv)| glob_match::glob_match(k, tk) && glob_match::glob_match(v, tv)),
+                None => tags.keys().any(|tk| glob_match::glob_match(p, tk)),
+            })
+    }
+}
+
+/// A JSON object of strings as tags; nested objects (OCI defined tags)
+/// become `outer.inner`.
+pub fn json_tags(v: &serde_json::Value, out: &mut BTreeMap<String, String>) {
+    fn walk(prefix: &str, v: &serde_json::Value, out: &mut BTreeMap<String, String>) {
+        if let Some(o) = v.as_object() {
+            for (k, v) in o {
+                let key = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                match v {
+                    serde_json::Value::Object(_) => walk(&key, v, out),
+                    serde_json::Value::String(s) => {
+                        out.insert(key, s.clone());
+                    }
+                    serde_json::Value::Null => {
+                        out.insert(key, String::new());
+                    }
+                    other => {
+                        out.insert(key, other.to_string());
+                    }
+                }
+            }
+        }
+    }
+    walk("", v, out);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exclude_by_name_and_tag() {
+        let ex = Exclude::new(
+            &["adhoc-*".into()],
+            &["rworker-kind".into(), "env=test*".into()],
+        );
+        let none = BTreeMap::new();
+        assert!(ex.matches("adhoc-1234", &none));
+        assert!(!ex.matches("web-01", &none));
+        let mut tags = BTreeMap::new();
+        json_tags(
+            &serde_json::json!({"rworker-kind": "adhoc", "ns": {"env": "testing"}}),
+            &mut tags,
+        );
+        assert!(ex.matches("web-01", &tags));
+        let mut t2 = BTreeMap::new();
+        t2.insert("env".to_string(), "testing".to_string());
+        assert!(ex.matches("web-01", &t2));
+        t2.insert("env".to_string(), "prod".to_string());
+        assert!(!ex.matches("web-01", &t2));
+        assert_eq!(tags.get("ns.env").map(String::as_str), Some("testing"));
+    }
 }

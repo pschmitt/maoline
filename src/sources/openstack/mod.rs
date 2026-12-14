@@ -22,7 +22,8 @@ pub use auth::Credentials;
 const KEEP_ACTIONS: usize = 300;
 
 /// Actions that copy, expose or move a server, or take it apart.
-const SENSITIVE_ACTIONS: &[&str] = &[
+/// Default for `sensitive_actions`.
+pub const SENSITIVE_ACTIONS: &[&str] = &[
     "createImage",
     "createBackup",
     "rescue",
@@ -152,6 +153,9 @@ pub struct Observed {
     pub gone_actions: BTreeMap<String, Vec<Action>>,
     pub volumes: Option<Vec<VolumeObs>>,
     pub snapshots: Option<Vec<SnapshotObs>>,
+    /// Servers skipped by `exclude_names`/`exclude_tags`: never reported,
+    /// not even when they go away.
+    pub excluded: BTreeSet<String>,
 }
 
 /// Who we are, for classifying actions.
@@ -159,6 +163,8 @@ pub struct Ctx<'a> {
     pub source: &'a str,
     pub own_project: &'a str,
     pub trusted: &'a BTreeSet<String>,
+    /// Instance actions (globs) that copy or expose a server.
+    pub sensitive: &'a [String],
 }
 
 impl Ctx<'_> {
@@ -172,7 +178,10 @@ impl Ctx<'_> {
             .project_id
             .as_deref()
             .is_some_and(|p| !p.is_empty() && p != self.own_project);
-        let sensitive = SENSITIVE_ACTIONS.contains(&a.action.as_str());
+        let sensitive = self
+            .sensitive
+            .iter()
+            .any(|p| glob_match::glob_match(p, &a.action));
         let (severity, why) = if foreign {
             (
                 Severity::Critical,
@@ -310,7 +319,7 @@ pub fn diff(prev: &OsState, obs: &Observed, ctx: &Ctx, now: Timestamp) -> (Vec<E
 
     if report {
         for (id, old) in &prev.servers {
-            if next.servers.contains_key(id) {
+            if next.servers.contains_key(id) || obs.excluded.contains(id) {
                 continue;
             }
             let actions = obs.gone_actions.get(id).map(Vec::as_slice).unwrap_or(&[]);
@@ -356,7 +365,9 @@ pub fn diff(prev: &OsState, obs: &Observed, ctx: &Ctx, now: Timestamp) -> (Vec<E
                     {
                         let added: Vec<_> = v.attached_to.difference(old).cloned().collect();
                         let removed: Vec<_> = old.difference(&v.attached_to).cloned().collect();
-                        let unknown_target = added.iter().any(|s| !next.servers.contains_key(s));
+                        let unknown_target = added
+                            .iter()
+                            .any(|s| !next.servers.contains_key(s) && !obs.excluded.contains(s));
                         let sev = if unknown_target {
                             Severity::Critical
                         } else {
@@ -433,8 +444,21 @@ pub fn diff(prev: &OsState, obs: &Observed, ctx: &Ctx, now: Timestamp) -> (Vec<E
     (events, next)
 }
 
+/// A server's tags (no value) and metadata, for `exclude_tags`.
+fn server_tags(s: &Value) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for t in s["tags"].as_array().into_iter().flatten() {
+        if let Some(t) = t.as_str() {
+            out.insert(t.to_string(), String::new());
+        }
+    }
+    crate::sources::json_tags(&s["metadata"], &mut out);
+    out
+}
+
 pub struct OpenStack {
     cfg: OpenStackConfig,
+    exclude: crate::sources::Exclude,
     client: reqwest::blocking::Client,
     token: Option<auth::Token>,
 }
@@ -442,6 +466,7 @@ pub struct OpenStack {
 impl OpenStack {
     pub fn new(cfg: OpenStackConfig) -> Result<Self> {
         Ok(OpenStack {
+            exclude: crate::sources::Exclude::new(&cfg.exclude_names, &cfg.exclude_tags),
             cfg,
             client: http_client(Duration::from_secs(30))?,
             token: None,
@@ -549,6 +574,10 @@ impl OpenStack {
             if id.is_empty() || !self.watched(&id, &name) {
                 continue;
             }
+            if self.exclude.matches(&name, &server_tags(s)) {
+                obs.excluded.insert(id);
+                continue;
+            }
             let fetch_since = if prev.servers.contains_key(&id) {
                 since
             } else {
@@ -599,7 +628,11 @@ impl OpenStack {
                 let relevant = self.cfg.servers.is_empty()
                     || attached_to.iter().any(|s| watched.contains(s.as_str()))
                     || prev.attachments.contains_key(&id);
-                if id.is_empty() || !relevant {
+                // A disk of excluded servers only (an ephemeral build VM's
+                // boot volume) is theirs, not ours.
+                let excluded =
+                    !attached_to.is_empty() && attached_to.iter().all(|s| obs.excluded.contains(s));
+                if id.is_empty() || !relevant || excluded {
                     continue;
                 }
                 out.push(VolumeObs {
@@ -793,6 +826,7 @@ impl Source for OpenStack {
             source: &self.cfg.name,
             own_project: &token.project_id,
             trusted: &trusted,
+            sensitive: &self.cfg.sensitive_actions,
         };
         let (events, next) = diff(&prev, &obs, &ctx, Timestamp::now());
         let mut resources: Vec<ResourceRow> = obs
@@ -851,6 +885,10 @@ mod tests {
         }
     }
 
+    fn defaults() -> Vec<String> {
+        SENSITIVE_ACTIONS.iter().map(|s| s.to_string()).collect()
+    }
+
     fn server(id: &str, status: &str, host: &str, actions: Vec<Action>) -> ServerObs {
         ServerObs {
             id: id.into(),
@@ -868,6 +906,7 @@ mod tests {
             source: "test",
             own_project: "proj",
             trusted: &trusted,
+            sensitive: &defaults(),
         };
         diff(prev, obs, &ctx, Timestamp::now())
     }
@@ -1000,5 +1039,44 @@ mod tests {
         assert_eq!(ev.len(), 1);
         assert_eq!(ev[0].kind, "instance.state_changed");
         assert_eq!(ev[0].severity, Severity::Warning);
+    }
+
+    #[test]
+    fn excluded_servers_are_silent() {
+        let ctx_trusted = BTreeSet::new();
+        let ctx = Ctx {
+            source: "os",
+            own_project: "p",
+            trusted: &ctx_trusted,
+            sensitive: &defaults(),
+        };
+        let (_, st) = diff(
+            &OsState::default(),
+            &Observed {
+                servers: vec![server("s1", "ACTIVE", "h1", vec![])],
+                volumes: Some(vec![]),
+                snapshots: Some(vec![]),
+                ..Default::default()
+            },
+            &ctx,
+            Timestamp::now(),
+        );
+        // s1 now matches an exclusion: it is skipped and not "gone".
+        let (ev, _) = diff(
+            &st,
+            &Observed {
+                excluded: ["s1".to_string(), "w1".to_string()].into(),
+                volumes: Some(vec![]),
+                snapshots: Some(vec![]),
+                ..Default::default()
+            },
+            &ctx,
+            Timestamp::now(),
+        );
+        assert!(ev.is_empty(), "{ev:?}");
+        assert_eq!(
+            server_tags(&json!({"tags": ["a"], "metadata": {"rworker-kind": "adhoc"}})).len(),
+            2
+        );
     }
 }

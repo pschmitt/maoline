@@ -15,6 +15,11 @@
   `maoline events`, as in the dashboard; JSON and config are unchanged.
 - TUI: a new look (rounded frames, accent colour, header badge, key-hint
   footer, highlighted selection), and it starts with "open only" on.
+- Skip ephemeral resources by name or tag (`exclude_names`,
+  `exclude_tags`) in OpenStack, OCI and Wasabi sources; skipped resources
+  are never reported, not even when they go away.
+- The sensitive OpenStack actions and OCI audit events, the Wasabi
+  endpoints and its critical shrink threshold are configuration now.
 - Wasabi source: buckets that appear, vanish, go public, lose versioning or
   object lock, change policy or ACL, or shrink, and IAM users, access keys,
   groups and policies.

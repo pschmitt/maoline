@@ -47,7 +47,7 @@ A policy that is enough for everything maoline reads:
       "Action": [
         "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:ListBucket",
         "s3:GetBucketVersioning", "s3:GetBucketObjectLockConfiguration",
-        "s3:GetBucketPolicy", "s3:GetBucketAcl",
+        "s3:GetBucketPolicy", "s3:GetBucketAcl", "s3:GetBucketTagging",
         "iam:ListUsers", "iam:ListAccessKeys", "iam:ListGroupsForUser",
         "iam:ListAttachedUserPolicies"
       ],
@@ -76,7 +76,7 @@ without the IAM rights only the buckets are watched.
 | Event | Severity |
 | --- | --- |
 | A bucket disappears, becomes public, loses versioning or object lock | critical |
-| A bucket shrinks by more than half | critical |
+| A bucket shrinks by more than `shrink_critical_percent` (50) | critical |
 | A bucket shrinks by more than `shrink_percent` (20) | warning |
 | A new IAM user or access key, a reactivated key, changed groups or policies | warning |
 | A changed bucket policy or ACL | warning |
@@ -100,3 +100,19 @@ Pruning a backup repository shrinks its bucket on purpose. Raise
 
 `buckets` limits the watch to some buckets (glob patterns, e.g.
 `["restic-*"]`); IAM is watched either way unless `iam = false`.
+
+## Skipping resources
+
+Discovery is the default: without `buckets`, every bucket the credentials can
+see is watched, and new ones are picked up on the next poll. Skip
+ephemeral ones (build VMs, test buckets) by name or tag:
+
+```toml
+exclude_names = ["tmp-*"]
+exclude_tags = ["ephemeral"]
+```
+
+A tag pattern is `key` (the tag is there) or `key=value`; both are globs.
+Bucket tags are read only when `exclude_tags` is set (one request per
+bucket). A skipped bucket is not reported at all, not even when it goes
+away.
