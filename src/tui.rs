@@ -459,6 +459,25 @@ fn short_time(t: Timestamp, now: Timestamp) -> String {
     t.strftime(fmt).to_string()
 }
 
+/// How long ago (or until) T is, kubectl style: "45s ago", "15m ago",
+/// "3h ago", "2d ago", "in 2h". Past a month it is the date.
+fn relative_time(t: Timestamp, now: Timestamp) -> String {
+    let secs = now.as_second() - t.as_second();
+    let n = secs.unsigned_abs();
+    let span = match n {
+        0..60 => format!("{n}s"),
+        60..3600 => format!("{}m", n / 60),
+        3600..86_400 => format!("{}h", n / 3600),
+        86_400..2_592_000 => format!("{}d", n / 86_400),
+        _ => return short_time(t, now),
+    };
+    if secs >= 0 {
+        format!("{span} ago")
+    } else {
+        format!("in {span}")
+    }
+}
+
 fn sev_style(s: Severity) -> Style {
     match s {
         Severity::Critical => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
@@ -593,7 +612,7 @@ fn draw_events(f: &mut Frame, app: &mut App, area: Rect) {
                 } else {
                     Cell::from("●").style(sev_style(e.severity))
                 },
-                Cell::from(short_time(e.time(), Timestamp::now())),
+                Cell::from(relative_time(e.time(), Timestamp::now())),
                 Cell::from(e.severity.as_str()).style(sev_style(e.severity)),
                 Cell::from(e.source.clone()),
                 Cell::from(e.resource_label().to_string()),
@@ -726,7 +745,7 @@ fn draw_expectations(f: &mut Frame, app: &mut App, area: Rect) {
             Row::new(vec![
                 e.id.clone(),
                 state.to_string(),
-                short_time(e.until, now),
+                relative_time(e.until, now),
                 e.resource.clone().unwrap_or_else(|| "*".into()),
                 if e.kinds.is_empty() {
                     "*".into()
@@ -969,6 +988,13 @@ mod tests {
         assert_eq!(today.len(), 5, "{today}");
         assert_eq!(earlier.len(), 11, "{earlier}");
         assert_eq!(old.len(), 16, "{old}");
+        let ago = |s: &str| relative_time(s.parse().unwrap(), now);
+        assert_eq!(ago("2026-06-15T11:59:15Z"), "45s ago");
+        assert_eq!(ago("2026-06-15T11:45:00Z"), "15m ago");
+        assert_eq!(ago("2026-06-15T09:00:00Z"), "3h ago");
+        assert_eq!(ago("2026-06-13T12:00:00Z"), "2d ago");
+        assert_eq!(ago("2026-06-15T14:00:00Z"), "in 2h");
+        assert_eq!(ago("2026-03-01T11:00:00Z").len(), 11);
     }
 
     #[test]
