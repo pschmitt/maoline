@@ -9,6 +9,14 @@ about it (flavor or shape, zone, addresses, the hypervisor host id, launch
 and creation times), its attached volumes, how often it moved, and its
 events, newest first.
 
+Each source has a page too (`#source=<name>`): its provider, how its last
+poll went (time, summary, error), the resources it watches (hosts link to
+their page, buckets, users and volumes are listed) and its recent events.
+Source names, provider tags and host names link to these pages everywhere,
+and a whole row in the hosts and sources tables is clickable: a click
+anywhere in it, or Enter on the focused row, opens the page, while links and
+buttons inside a row keep their own action.
+
 The dashboard is a progressive web app: browsers offer to install it, and
 its service worker shows a short notice when the server cannot be reached
 (it caches nothing). Provider marks: OpenStack from

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Dashboard: a page per source (`#source=<name>`) with its status, resources
+  and events; source names and provider tags link to it, and whole rows in
+  the hosts and sources tables are clickable and keyboard accessible.
 - State moves from plain files to one SQLite database, `maoline.db`, in the
   state directory (WAL, schema migrations, indexed events). The old files are
   imported once and renamed to `*.migrated`. Requires Rust 1.89.

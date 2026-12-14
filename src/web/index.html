@@ -42,6 +42,11 @@ th { font-size: 12px; color: var(--muted); font-weight: 600; }
 tr:last-child td { border-bottom: 0; }
 tr.acked td { opacity: .55; }
 tr.ev { cursor: pointer; }
+tr.go { cursor: pointer; }
+tr.go:hover td, tr.go:focus-visible td { background: color-mix(in srgb, var(--line) 35%, transparent); }
+tr.go:focus-visible { outline: 2px solid var(--red); outline-offset: -2px; }
+a.srclink { color: inherit; text-decoration: none; }
+a.srclink:hover .name { text-decoration: underline; }
 tr.ev:hover td { background: color-mix(in srgb, var(--line) 35%, transparent); }
 td.t { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
 .sev { font-weight: 650; font-size: 12px; text-transform: uppercase; }
@@ -106,6 +111,7 @@ h2 { flex-wrap: wrap; }
 <dialog id="ask"><form method="dialog"><p id="ask-text"></p>
   <div class="acts"><button value="no">Cancel</button><button value="yes" class="primary" id="ask-ok">OK</button></div></form></dialog>
 <div id="host-view" hidden></div>
+<div id="source-view" hidden></div>
 <div id="main-view">
   <div class="tiles">
     <div class="tile"><div class="n sev critical" id="n-critical">-</div><div class="l">open critical</div></div>
@@ -196,6 +202,7 @@ const ICONS = {
 };
 const PROVIDERS = {openstack: "OpenStack", oci: "OCI", wasabi: "Wasabi", guest: "Guest"};
 
+const srcHref = (name) => "#source=" + encodeURIComponent(name);
 const srcKind = (source) => (state.sources[source] || {}).kind || "";
 
 // A source's provider tag: icon and provider, then the source's own name
@@ -204,7 +211,7 @@ function provTag(source, withName = true) {
   const kind = (state.sources[source] || {}).kind || "";
   const label = PROVIDERS[kind] || kind;
   const extra = !withName || !label ? (label ? "" : source) : source.toLowerCase() === label.toLowerCase() ? "" : source;
-  return `<span class="tag prov ${esc(kind)}" title="${esc(kind ? label + " source " + source : source)}">${ICONS[kind] || ""}${esc(label || source)}${extra && label ? ` <span class="muted">${esc(extra)}</span>` : ""}</span>`;
+  return `<a class="tag prov srclink ${esc(kind)}" href="${srcHref(source)}" title="${esc(kind ? label + " source " + source : source)}">${ICONS[kind] || ""}${esc(label || source)}${extra && label ? ` <span class="muted">${esc(extra)}</span>` : ""}</a>`;
 }
 
 // OCI prefixes availability domains with a per-tenancy code ("Abcd:EU-...").
@@ -252,7 +259,7 @@ function eventRows(evs) {
     return `<tr class="ev ${e.acked ? "acked" : ""}" data-id="${esc(e.id)}">
       <td class="t" title="${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}</td>
       <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
-      <td class="hide-sm"><span class="prov ${esc(srcKind(e.source))}">${ICONS[srcKind(e.source)] || ""}${esc(e.source)}</span></td>
+      <td class="hide-sm"><a class="prov srclink ${esc(srcKind(e.source))}" href="${srcHref(e.source)}">${ICONS[srcKind(e.source)] || ""}<span class="name">${esc(e.source)}</span></a></td>
       <td class="what"><code>${esc(e.kind)}</code>${e.in_maintenance ? '<span class="tag">maintenance</span>' : ""}<br>${esc(e.summary)}${detail}</td>
       <td>${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}</td></tr>`;
   }).join("");
@@ -275,7 +282,7 @@ function renderHosts() {
   $("hosts").innerHTML = hosts.map((r) => {
     const evs = eventsFor(r);
     const f = r.facts || {};
-    return `<tr><td><div class="hostcell"><a class="host" href="${hostHref(r)}">${esc(r.name)}</a>${provTag(r.source)}</div></td>
+    return `<tr class="go" tabindex="0" data-go="${esc(hostHref(r))}"><td><div class="hostcell"><a class="host" href="${hostHref(r)}">${esc(r.name)}</a>${provTag(r.source)}</div></td>
       <td class="${goodState(r.state) ? "ok" : "bad"}">${esc(r.state)}${f.power && f.power !== "running" ? " / " + esc(f.power) : ""}</td>
       <td class="hide-sm"><code>${esc(r.location)}</code></td>
       <td class="hide-sm">${esc(f.flavor || f.shape || f.product || "")}</td>
@@ -322,14 +329,71 @@ function renderHost(source, id) {
     <tbody>${eventRows(evs) || `<tr><td colspan="5" class="muted">Nothing happened to this host since maoline started watching it.</td></tr>`}</tbody></table>`;
 }
 
+function renderSource(name) {
+  const s = state.sources[name];
+  if (!s) {
+    $("source-view").innerHTML = `<p><a class="back" href="#">&larr; overview</a></p><p class="muted">No such source: ${esc(name)}</p>`;
+    return;
+  }
+  const res = allResources().filter((r) => r.source === name);
+  const hosts = res.filter((r) => hostKinds.has(r.kind || "server")).sort((a, b) => a.name.localeCompare(b.name));
+  const others = res.filter((r) => !hostKinds.has(r.kind || "server")).sort((a, b) => (a.kind || "").localeCompare(b.kind || "") || a.name.localeCompare(b.name));
+  const evs = state.events.filter((e) => e.source === name);
+  const status = s.ok ? "ok" : s.last_ok === undefined && !s.consecutive_failures ? "starting" : "failing" + (s.consecutive_failures ? " (" + s.consecutive_failures + "x)" : "");
+  const byId = new Map(res.map((r) => [r.id, r]));
+  const factLine = (r) => Object.entries(r.facts || {}).slice(0, 4).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(", ");
+  $("source-view").innerHTML = `
+    <p><a class="back" href="#">&larr; overview</a></p>
+    <div class="hosthead"><h2>${esc(name)}</h2>
+      <span class="st ${s.ok ? "good" : "bad"}">${esc(status)}</span>
+      ${provTag(name)}
+      <span class="muted">polled ${ago(s.last_poll)}</span></div>
+    <div class="tiles">
+      <div class="tile"><div class="n sev critical">${evs.filter((e) => !e.acked && e.severity === "critical").length}</div><div class="l">open critical</div></div>
+      <div class="tile"><div class="n sev warning">${evs.filter((e) => !e.acked && e.severity === "warning").length}</div><div class="l">open warnings</div></div>
+      <div class="tile"><div class="n">${evs.length}</div><div class="l">events kept</div></div>
+      <div class="tile"><div class="n">${res.length}</div><div class="l">resources</div></div>
+    </div>
+    <h2>Status</h2>
+    <dl class="facts"><dt>provider</dt><dd>${esc(PROVIDERS[s.kind] || s.kind || "unknown")}</dd>
+      <dt>last poll</dt><dd>${s.last_poll ? `${esc(when(s.last_poll))} <span class="muted">(${ago(s.last_poll)})</span>` : "never"}</dd>
+      <dt>last success</dt><dd>${s.last_ok ? `${esc(when(s.last_ok))} <span class="muted">(${ago(s.last_ok)})</span>` : "never"}</dd>
+      ${s.summary ? `<dt>watching</dt><dd>${esc(s.summary)}</dd>` : ""}
+      ${s.last_error ? `<dt>last error</dt><dd class="bad">${esc(s.last_error)}</dd>` : ""}</dl>
+    ${hosts.length ? `<h2>Hosts</h2><table><thead><tr><th>Host</th><th>State</th><th class="hide-sm">Where</th><th>Open</th><th class="hide-sm">Last event</th></tr></thead><tbody>
+      ${hosts.map((r) => { const hev = eventsFor(r); return `<tr class="go" tabindex="0" data-go="${esc(hostHref(r))}"><td><a class="host" href="${hostHref(r)}">${esc(r.name)}</a></td>
+        <td class="${goodState(r.state) ? "ok" : "bad"}">${esc(r.state)}</td><td class="hide-sm"><code>${esc(r.location)}</code></td>
+        <td>${pills(hev)}</td><td class="hide-sm">${lastEvent(hev)}</td></tr>`; }).join("")}</tbody></table>` : ""}
+    ${others.length ? `<h2>Other resources</h2><table><thead><tr><th>Name</th><th>Kind</th><th>State</th><th class="hide-sm">Details</th></tr></thead><tbody>
+      ${others.map((r) => { const owners = (r.related || []).map((id) => byId.get(id)).filter((x) => x && hostKinds.has(x.kind || "server"));
+        return `<tr><td>${esc(r.name)}<br><code class="muted">${esc(r.id)}</code></td><td>${esc(r.kind || "")}</td>
+        <td class="${goodState(r.state) ? "ok" : ""}">${esc(r.state)}</td>
+        <td class="hide-sm">${esc(factLine(r))}${owners.length ? ` ${owners.map((o) => `<a class="host" href="${hostHref(o)}">${esc(o.name)}</a>`).join(", ")}` : ""}</td></tr>`; }).join("")}</tbody></table>` : ""}
+    <h2>Events</h2>
+    <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
+    <tbody>${eventRows(evs) || `<tr><td colspan="5" class="muted">Nothing happened on this source since maoline started watching it.</td></tr>`}</tbody></table>`;
+}
+
 function route() {
   const m = location.hash.match(/^#host=([^/]+)\/(.+)$/);
+  const sm = location.hash.match(/^#source=(.+)$/);
   $("host-view").hidden = !m;
-  $("main-view").hidden = !!m;
+  $("source-view").hidden = !sm;
+  $("main-view").hidden = !!(m || sm);
   if (m) renderHost(decodeURIComponent(m[1]), decodeURIComponent(m[2]));
+  if (sm) renderSource(decodeURIComponent(sm[1]));
 }
 
 function render() {
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.go : null;
+  renderPage();
+  if (focused) {
+    const row = [...document.querySelectorAll("tr.go")].find((r) => r.dataset.go === focused);
+    if (row) row.focus({preventScroll: true});
+  }
+}
+
+function renderPage() {
   for (const k of ["critical", "warning", "info"]) $("n-" + k).textContent = state.open[k];
   const src = Object.entries(state.sources);
   for (const [, s] of src) s.ok = !s.consecutive_failures && !!s.last_ok;
@@ -337,7 +401,7 @@ function render() {
   $("who").textContent = state.user === "anonymous" ? "" : state.user;
   $("logout").hidden = !state.oidc;
   $("sources").innerHTML = src.map(([name, s]) =>
-    `<tr><td><b>${esc(name)}</b> ${provTag(name, false)}</td>
+    `<tr class="go" tabindex="0" data-go="${esc(srcHref(name))}"><td><a class="srclink" href="${srcHref(name)}"><b class="name">${esc(name)}</b></a> ${provTag(name, false)}</td>
      <td class="${s.ok ? "ok" : "bad"}">${s.ok ? "ok" : s.last_ok === undefined && !s.consecutive_failures ? "starting" : "failing" + (s.consecutive_failures ? " (" + s.consecutive_failures + "x)" : "")}</td>
      <td class="t hide-sm" title="${esc(s.last_poll)}">${ago(s.last_poll)}</td>
      <td>${esc(s.ok ? s.summary : s.last_error)}</td>
@@ -356,7 +420,22 @@ function render() {
   $("foot").textContent = `maoline ${state.version} · ${state.total_events} events kept · updated ${new Date().toLocaleTimeString()}`;
 }
 
+// A whole row is a link: a click anywhere in it (outside links and buttons,
+// which do their own thing) or Enter on the focused row follows it.
+function follow(ev, row) {
+  if (ev.target.closest("a, button, input, select")) return false;
+  location.hash = row.dataset.go;
+  return true;
+}
+document.addEventListener("keydown", (ev) => {
+  const row = ev.target.closest && ev.target.closest("tr.go");
+  if (row && ev.target === row && ev.key === "Enter") { ev.preventDefault(); follow(ev, row); }
+});
+
 document.addEventListener("click", async (ev) => {
+  const go = ev.target.closest("tr.go");
+  if (go) { follow(ev, go); return; }
+  if (ev.target.closest("a")) return;
   const b = ev.target.closest("button, tr.ev");
   if (!b) return;
   try {
