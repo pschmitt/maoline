@@ -585,9 +585,15 @@ impl Source for Oci {
         Ok(Poll {
             events,
             summary: Some(format!(
-                "{} instances in {} compartments",
+                "{} instance{} in {} compartment{}",
                 next.instances.len(),
-                self.compartments().len()
+                if next.instances.len() == 1 { "" } else { "s" },
+                self.compartments().len(),
+                if self.compartments().len() == 1 {
+                    ""
+                } else {
+                    "s"
+                },
             )),
             state: serde_json::to_value(next)?,
             resources,

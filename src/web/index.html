@@ -119,7 +119,7 @@ h2 { flex-wrap: wrap; }
   <tbody id="hosts"></tbody></table>
 
   <h2>Sources</h2>
-  <table><thead><tr><th>Source</th><th>State</th><th class="hide-sm">Last poll</th><th>Summary</th></tr></thead>
+  <table><thead><tr><th>Source</th><th>State</th><th class="hide-sm">Last poll</th><th>Summary</th><th class="hide-sm">Last event</th></tr></thead>
   <tbody id="sources"></tbody></table>
 
   <h2>Events <span class="sp"></span>
@@ -217,6 +217,13 @@ function ask(text, ok = "OK") {
   return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "yes"), {once: true}));
 }
 
+// The newest of EVS (newest first), as "kind, how long ago".
+function lastEvent(evs) {
+  const e = evs[0];
+  return e ? `<span class="sev ${esc(e.severity)}" title="${esc(e.summary)}">${esc(e.kind)}</span> <span class="muted">${ago(e.occurred_at || e.observed_at)}</span>`
+    : '<span class="muted">none</span>';
+}
+
 const SEVS = {critical: 2, warning: 1, info: 0};
 const hostKinds = new Set(["server", "instance", "guest"]);
 
@@ -263,7 +270,6 @@ function renderHosts() {
   hosts.sort((a, b) => a.name.localeCompare(b.name));
   $("hosts").innerHTML = hosts.map((r) => {
     const evs = eventsFor(r);
-    const last = evs[0];
     const f = r.facts || {};
     return `<tr><td><a class="host" href="${hostHref(r)}">${esc(r.name)}</a> ${provTag(r.source)}</td>
       <td class="${goodState(r.state) ? "ok" : "bad"}">${esc(r.state)}${f.power && f.power !== "running" ? " / " + esc(f.power) : ""}</td>
@@ -271,7 +277,7 @@ function renderHosts() {
       <td class="hide-sm">${esc(f.flavor || f.shape || f.product || "")}</td>
       <td class="hide-sm" title="${esc(f.zone || f["availability domain"] || "")}">${esc(zoneName(f.zone || f["availability domain"] || ""))}</td>
       <td>${pills(evs)}</td>
-      <td class="hide-sm">${last ? `<span class="sev ${esc(last.severity)}">${esc(last.kind)}</span> ${ago(last.observed_at)}` : '<span class="muted">none</span>'}</td></tr>`;
+      <td class="hide-sm">${lastEvent(evs)}</td></tr>`;
   }).join("") || `<tr><td colspan="7" class="muted">No hosts reported yet.</td></tr>`;
 }
 
@@ -330,8 +336,9 @@ function render() {
     `<tr><td><b>${esc(name)}</b> ${provTag(name, false)}</td>
      <td class="${s.ok ? "ok" : "bad"}">${s.ok ? "ok" : s.last_ok === undefined && !s.consecutive_failures ? "starting" : "failing" + (s.consecutive_failures ? " (" + s.consecutive_failures + "x)" : "")}</td>
      <td class="t hide-sm" title="${esc(s.last_poll)}">${ago(s.last_poll)}</td>
-     <td>${esc(s.ok ? s.summary : s.last_error)}</td></tr>`).join("") ||
-    `<tr><td colspan="4" class="muted">No source has run yet.</td></tr>`;
+     <td>${esc(s.ok ? s.summary : s.last_error)}</td>
+     <td class="hide-sm">${lastEvent(state.events.filter((e) => e.source === name))}</td></tr>`).join("") ||
+    `<tr><td colspan="5" class="muted">No source has run yet.</td></tr>`;
   const sev = $("f-sev").value, onlyOpen = $("f-open").checked;
   const evs = state.events.filter((e) => (!sev || e.severity === sev) && (!onlyOpen || !e.acked));
   $("events").innerHTML = eventRows(evs) || `<tr><td colspan="5" class="muted">Nothing to see. Suspiciously quiet.</td></tr>`;
