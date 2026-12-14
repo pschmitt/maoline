@@ -73,18 +73,14 @@
         { lib, pkgs, ... }:
         {
           imports = [ ./nix/module.nix ];
-          services.maoline.package =
-            lib.mkDefault
-              self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          services.maoline.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         };
 
       homeManagerModules.default =
         { lib, pkgs, ... }:
         {
           imports = [ ./nix/hm-module.nix ];
-          services.maoline.package =
-            lib.mkDefault
-              self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          services.maoline.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         };
 
       hydraJobs = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: {
