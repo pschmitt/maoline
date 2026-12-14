@@ -8,6 +8,13 @@
 - Trusted identities, expectations, severity overrides and ignore rules.
 - Notifications through ntfy, webhooks and commands.
 - CLI and TUI; NixOS and Home Manager modules.
+- Provider glyphs (Nerd Fonts: OpenStack, OCI, Wasabi, guest) in the TUI and
+  in `maoline events` and `status` on a terminal; `MAOLINE_NO_ICONS` turns
+  them off.
+- Severities show upper-case (`CRITICAL`, `WARNING`, `INFO`) in the TUI and
+  `maoline events`, as in the dashboard; JSON and config are unchanged.
+- TUI: a new look (rounded frames, accent colour, header badge, key-hint
+  footer, highlighted selection), and it starts with "open only" on.
 - Wasabi source: buckets that appear, vanish, go public, lose versioning or
   object lock, change policy or ACL, or shrink, and IAM users, access keys,
   groups and policies.

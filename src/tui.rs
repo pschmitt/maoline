@@ -15,11 +15,12 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Tabs, Wrap,
+    Block, BorderType, Cell, Clear, Paragraph, Row, Table, TableState, Tabs, Wrap,
 };
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::event::{Event, Severity};
+use crate::glyph;
 use crate::store::{Expectation, SourceStatus, Store};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +70,7 @@ impl App {
             status: BTreeMap::new(),
             expectations: Vec::new(),
             min_severity: Severity::Info,
-            show_acked: true,
+            show_acked: false,
             filter: String::new(),
             table: TableState::default(),
             message: None,
@@ -195,10 +196,11 @@ impl App {
             self.set_tab(tab);
             return;
         }
-        // The tables have a top border and a header row above the data.
+        // The tables have a top border and a header row above the data and a
+        // bottom border below it.
         let a = self.table_area;
         let first = a.y + 2;
-        if x < a.x || x >= a.x + a.width || y < first || y >= a.y + a.height {
+        if x < a.x || x >= a.x + a.width || y < first || y + 1 >= a.y + a.height {
             return;
         }
         let i = usize::from(y - first) + self.table.offset();
@@ -344,7 +346,7 @@ impl App {
             KeyCode::Char('c') => {
                 self.filter.clear();
                 self.min_severity = Severity::Info;
-                self.show_acked = true;
+                self.show_acked = false;
                 self.clamp_selection();
             }
             _ => {}
@@ -478,11 +480,55 @@ fn relative_time(t: Timestamp, now: Timestamp) -> String {
     }
 }
 
+const ACCENT: Color = Color::Cyan;
+const SELECT_BG: Color = Color::Indexed(236);
+
+fn dim() -> Style {
+    Style::new().fg(Color::DarkGray)
+}
+
 fn sev_style(s: Severity) -> Style {
     match s {
         Severity::Critical => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
         Severity::Warning => Style::new().fg(Color::Yellow),
-        Severity::Info => Style::new().fg(Color::DarkGray),
+        Severity::Info => dim(),
+    }
+}
+
+fn sev_label(s: Severity) -> &'static str {
+    glyph::severity_label(s)
+}
+
+fn header_style() -> Style {
+    Style::new().add_modifier(Modifier::BOLD | Modifier::DIM)
+}
+
+fn select_style() -> Style {
+    Style::new().bg(SELECT_BG).add_modifier(Modifier::BOLD)
+}
+
+/// A rounded, dimmed frame with a bold title.
+fn frame(title: String) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(dim())
+        .title(Span::styled(title, Style::new().fg(ACCENT).bold()))
+}
+
+/// A source name with its provider glyph in the brand colour. `kind` is
+/// looked up in the status map; without a glyph the name stays aligned.
+fn source_line(name: &str, status: &BTreeMap<String, SourceStatus>) -> Line<'static> {
+    let kind = status.get(name).map(|s| s.kind.as_str());
+    match glyph::for_source(name, kind) {
+        Some(i) => Line::from(vec![
+            Span::styled(
+                i.glyph,
+                Style::new().fg(Color::Rgb(i.rgb.0, i.rgb.1, i.rgb.2)),
+            ),
+            Span::raw(format!(" {name}")),
+        ]),
+        None if glyph::enabled() => Line::raw(format!("  {name}")),
+        None => Line::raw(name.to_string()),
     }
 }
 
@@ -517,7 +563,9 @@ fn draw(f: &mut Frame, app: &mut App) {
     f.render_widget(
         Tabs::new(titles)
             .select(idx)
-            .highlight_style(Style::new().fg(Color::Red).add_modifier(Modifier::BOLD)),
+            .style(dim())
+            .divider(Span::styled("│", dim()))
+            .highlight_style(Style::new().fg(Color::Black).bg(ACCENT).bold()),
         tabs,
     );
     match app.tab {
@@ -530,7 +578,7 @@ fn draw(f: &mut Frame, app: &mut App) {
     match &app.mode {
         Mode::Detail { scroll } => {
             if let Some(ev) = app.selected_event() {
-                draw_detail(f, &ev, app.acks.contains(&ev.id), *scroll);
+                draw_detail(f, &ev, app.acks.contains(&ev.id), *scroll, &app.status);
             }
         }
         Mode::Help => draw_help(f),
@@ -559,18 +607,14 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
         .count();
     let last = app.status.values().filter_map(|s| s.last_poll).max();
     let mut spans = vec![
-        Span::styled(
-            " ★ maoline ",
-            Style::new()
-                .fg(Color::Yellow)
-                .bg(Color::Red)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(" maoline ", Style::new().fg(Color::Black).bg(ACCENT).bold()),
         Span::raw("  "),
         Span::styled(format!("{crit} critical"), sev_style(Severity::Critical)),
-        Span::raw("  "),
+        Span::styled("  ·  ", dim()),
         Span::styled(format!("{warn} warning"), sev_style(Severity::Warning)),
-        Span::raw(format!("  open · {} sources", app.status.len())),
+        Span::styled(" open", dim()),
+        Span::styled("  ·  ", dim()),
+        Span::raw(format!("{} sources", app.status.len())),
     ];
     if failing > 0 {
         spans.push(Span::styled(
@@ -578,10 +622,14 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
             Style::new().fg(Color::Red),
         ));
     }
+    spans.push(Span::styled("  ·  ", dim()));
     if let Some(t) = last {
-        spans.push(Span::raw(format!(" · last poll {}", ago(t))));
+        spans.push(Span::styled(format!("last poll {}", ago(t)), dim()));
     } else {
-        spans.push(Span::raw(" · no polls yet: start `maoline watch`"));
+        spans.push(Span::styled(
+            "no polls yet: start `maoline watch`",
+            Style::new().fg(Color::Yellow),
+        ));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -598,6 +646,7 @@ fn ago(t: Timestamp) -> String {
 
 fn draw_events(f: &mut Frame, app: &mut App, area: Rect) {
     let visible = app.visible_events();
+    let now = Timestamp::now();
     let rows: Vec<Row> = visible
         .iter()
         .map(|e| {
@@ -612,14 +661,17 @@ fn draw_events(f: &mut Frame, app: &mut App, area: Rect) {
                 } else {
                     Cell::from("●").style(sev_style(e.severity))
                 },
-                Cell::from(relative_time(e.time(), Timestamp::now())),
-                Cell::from(e.severity.as_str()).style(sev_style(e.severity)),
-                Cell::from(e.source.clone()),
-                Cell::from(e.resource_label().to_string()),
-                Cell::from(e.kind.clone()),
+                Cell::from(relative_time(e.time(), now)).style(dim()),
+                Cell::from(sev_label(e.severity)).style(sev_style(e.severity)),
+                Cell::from(source_line(&e.source, &app.status)),
+                Cell::from(e.resource_label().to_string()).style(Style::new().fg(ACCENT)),
+                Cell::from(e.kind.clone()).style(dim()),
                 Cell::from(Line::from(vec![
                     Span::raw(e.summary.clone()),
-                    Span::raw(if e.expected { "  [expected]" } else { "" }),
+                    Span::styled(
+                        if e.expected { "  [expected]" } else { "" },
+                        Style::new().fg(Color::Yellow),
+                    ),
                     if acked {
                         Span::styled("  ✓ acked", Style::new().fg(Color::Green))
                     } else {
@@ -630,7 +682,7 @@ fn draw_events(f: &mut Frame, app: &mut App, area: Rect) {
             .style(style)
         })
         .collect();
-    let mut title = format!(" events ≥ {}", app.min_severity);
+    let mut title = format!(" events ≥ {}", sev_label(app.min_severity));
     if !app.show_acked {
         title.push_str(", open only");
     }
@@ -645,7 +697,7 @@ fn draw_events(f: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(1),
             Constraint::Length(11),
             Constraint::Length(8),
-            Constraint::Length(10),
+            Constraint::Length(14),
             Constraint::Length(18),
             Constraint::Length(24),
             Constraint::Min(20),
@@ -655,17 +707,18 @@ fn draw_events(f: &mut Frame, app: &mut App, area: Rect) {
         Row::new([
             "", "time", "severity", "source", "resource", "kind", "summary",
         ])
-        .style(Style::new().add_modifier(Modifier::BOLD)),
+        .style(header_style()),
     )
-    .block(Block::new().borders(Borders::TOP).title(title))
-    .row_highlight_style(Style::new().bg(Color::Rgb(60, 20, 20)));
+    .block(frame(title))
+    .row_highlight_style(select_style());
     app.table_area = area;
     f.render_stateful_widget(table, area, &mut app.table);
 }
 
 fn draw_resources(f: &mut Frame, app: &mut App, area: Rect) {
+    // Top border, header and bottom border around one row per source.
     let [sources, resources] = Layout::vertical([
-        Constraint::Length(app.status.len() as u16 + 2),
+        Constraint::Length(app.status.len() as u16 + 3),
         Constraint::Min(3),
     ])
     .areas(area);
@@ -679,10 +732,10 @@ fn draw_resources(f: &mut Frame, app: &mut App, area: Rect) {
                     Style::new().fg(Color::Red),
                 ),
                 (None, Some(t)) => (format!("ok {}", ago(t)), Style::new().fg(Color::Green)),
-                (None, None) => ("never polled".into(), Style::new()),
+                (None, None) => ("never polled".into(), dim()),
             };
             Row::new(vec![
-                Cell::from(name.clone()),
+                Cell::from(source_line(name, &app.status)),
                 Cell::from(s.summary.clone().unwrap_or_default()),
                 Cell::from(state).style(style),
             ])
@@ -692,39 +745,41 @@ fn draw_resources(f: &mut Frame, app: &mut App, area: Rect) {
         Table::new(
             rows,
             [
-                Constraint::Length(16),
+                Constraint::Length(18),
                 Constraint::Length(32),
                 Constraint::Min(20),
             ],
         )
-        .block(Block::new().borders(Borders::TOP).title(" sources ")),
+        .header(Row::new(["source", "watching", "state"]).style(header_style()))
+        .block(frame(" sources ".into())),
         sources,
     );
     let rows: Vec<Row> = app
         .resource_rows()
         .into_iter()
-        .map(|(src, r)| Row::new(vec![src, r.name, r.state, r.location, r.id]))
+        .map(|(src, r)| {
+            Row::new(vec![
+                Cell::from(source_line(&src, &app.status)),
+                Cell::from(r.name).style(Style::new().fg(ACCENT)),
+                Cell::from(r.state),
+                Cell::from(r.location).style(dim()),
+                Cell::from(r.id).style(dim()),
+            ])
+        })
         .collect();
     let table = Table::new(
         rows,
         [
-            Constraint::Length(12),
+            Constraint::Length(16),
             Constraint::Length(24),
             Constraint::Length(22),
             Constraint::Length(24),
             Constraint::Min(20),
         ],
     )
-    .header(
-        Row::new(["source", "name", "state", "location", "id"])
-            .style(Style::new().add_modifier(Modifier::BOLD)),
-    )
-    .block(
-        Block::new()
-            .borders(Borders::TOP)
-            .title(" watched resources "),
-    )
-    .row_highlight_style(Style::new().bg(Color::Rgb(60, 20, 20)));
+    .header(Row::new(["source", "name", "state", "location", "id"]).style(header_style()))
+    .block(frame(" watched resources ".into()))
+    .row_highlight_style(select_style());
     app.table_area = resources;
     f.render_stateful_widget(table, resources, &mut app.table);
 }
@@ -735,24 +790,25 @@ fn draw_expectations(f: &mut Frame, app: &mut App, area: Rect) {
         .expectations
         .iter()
         .map(|e| {
-            let state = if e.is_active(now) {
-                "active"
+            let (state, style) = if e.is_active(now) {
+                ("active", Style::new().fg(Color::Green))
             } else if e.until < now {
-                "ended"
+                ("ended", dim())
             } else {
-                "pending"
+                ("pending", Style::new().fg(Color::Yellow))
             };
             Row::new(vec![
-                e.id.clone(),
-                state.to_string(),
-                relative_time(e.until, now),
-                e.resource.clone().unwrap_or_else(|| "*".into()),
-                if e.kinds.is_empty() {
+                Cell::from(e.id.clone()).style(dim()),
+                Cell::from(state).style(style),
+                Cell::from(relative_time(e.until, now)),
+                Cell::from(e.resource.clone().unwrap_or_else(|| "*".into()))
+                    .style(Style::new().fg(ACCENT)),
+                Cell::from(if e.kinds.is_empty() {
                     "*".into()
                 } else {
                     e.kinds.join(",")
-                },
-                e.reason.clone(),
+                }),
+                Cell::from(e.reason.clone()),
             ])
         })
         .collect();
@@ -767,42 +823,61 @@ fn draw_expectations(f: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Min(10),
         ],
     )
-    .header(
-        Row::new(["id", "state", "until", "resource", "kinds", "reason"])
-            .style(Style::new().add_modifier(Modifier::BOLD)),
-    )
-    .block(
-        Block::new()
-            .borders(Borders::TOP)
-            .title(" expectations (n: new, d: delete) "),
-    )
-    .row_highlight_style(Style::new().bg(Color::Rgb(60, 20, 20)));
+    .header(Row::new(["id", "state", "until", "resource", "kinds", "reason"]).style(header_style()))
+    .block(frame(" expectations (n: new, d: delete) ".into()))
+    .row_highlight_style(select_style());
     app.table_area = area;
     f.render_stateful_widget(table, area, &mut app.table);
+}
+
+/// Key hints: the key in the accent colour, its action dimmed.
+fn hints(pairs: &[(&'static str, &'static str)]) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+    for (i, (key, what)) in pairs.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled("  ·  ", dim()));
+        }
+        spans.push(Span::styled(*key, Style::new().fg(ACCENT).bold()));
+        spans.push(Span::styled(format!(" {what}"), dim()));
+    }
+    Line::from(spans)
 }
 
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let line = match &app.mode {
         Mode::Search(buf) => Line::from(vec![
-            Span::styled("/", Style::new().fg(Color::Yellow)),
-            Span::raw(buf.clone()),
-            Span::raw("▏"),
+            Span::styled(" / ", Style::new().fg(Color::Black).bg(ACCENT).bold()),
+            Span::raw(format!(" {buf}")),
+            Span::styled("▏", Style::new().fg(ACCENT)),
         ]),
         Mode::NewExpectation(buf) => Line::from(vec![
-            Span::styled("expect for: ", Style::new().fg(Color::Yellow)),
-            Span::raw(buf.clone()),
-            Span::raw("▏"),
+            Span::styled(
+                " expect for ",
+                Style::new().fg(Color::Black).bg(ACCENT).bold(),
+            ),
+            Span::raw(format!(" {buf}")),
+            Span::styled("▏", Style::new().fg(ACCENT)),
             Span::styled(
                 "  e.g. 2h resource=web-* kind=instance.* kernel update",
-                Style::new().fg(Color::DarkGray),
+                dim(),
             ),
         ]),
         _ => match &app.message {
-            Some((m, t)) if t.elapsed() < Duration::from_secs(4) => Line::from(m.clone()),
-            _ => Line::from(Span::styled(
-                "q quit · ? help · tab switch · enter details · a ack · A ack all · s severity · u open only · / search · n expect",
-                Style::new().fg(Color::DarkGray),
-            )),
+            Some((m, t)) if t.elapsed() < Duration::from_secs(4) => {
+                Line::styled(format!(" {m}"), Style::new().fg(Color::Yellow))
+            }
+            _ => hints(&[
+                ("q", "quit"),
+                ("?", "help"),
+                ("tab", "switch"),
+                ("enter", "details"),
+                ("a", "ack"),
+                ("A", "ack all"),
+                ("s", "severity"),
+                ("u", "open only"),
+                ("/", "search"),
+                ("n", "expect"),
+            ]),
         },
     };
     f.render_widget(Paragraph::new(line), area);
@@ -819,38 +894,67 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     )
 }
 
-fn draw_detail(f: &mut Frame, ev: &Event, acked: bool, scroll: u16) {
+fn draw_detail(
+    f: &mut Frame,
+    ev: &Event,
+    acked: bool,
+    scroll: u16,
+    status: &BTreeMap<String, SourceStatus>,
+) {
     let area = centered(f.area(), 110, 40);
+    let field = |name: &str, value: Vec<Span<'static>>| {
+        let mut spans = vec![Span::styled(format!("{name:<9} "), dim())];
+        spans.extend(value);
+        Line::from(spans)
+    };
+    let plain = |s: String| vec![Span::raw(s)];
+    let mut source = source_line(&ev.source, status).spans;
+    if source.len() == 1 {
+        // No glyph: drop the alignment padding.
+        source = vec![Span::raw(ev.source.clone())];
+    }
     let mut lines = vec![
         Line::from(Span::styled(ev.summary.clone(), sev_style(ev.severity))),
         Line::raw(""),
-        Line::raw(format!("id        {}", ev.id)),
-        Line::raw(format!("kind      {}", ev.kind)),
-        Line::raw(format!(
-            "severity  {}{}",
-            ev.severity,
-            if ev.expected { " (expected)" } else { "" }
-        )),
-        Line::raw(format!("source    {}", ev.source)),
-        Line::raw(format!(
-            "resource  {} {}",
-            ev.resource_name.as_deref().unwrap_or(""),
-            ev.resource_id.as_deref().unwrap_or("")
-        )),
-        Line::raw(format!(
-            "actor     {}{}",
-            ev.actor.as_deref().unwrap_or("-"),
-            if ev.trusted_actor { " (trusted)" } else { "" }
-        )),
-        Line::raw(format!(
-            "occurred  {}",
-            ev.occurred_at.map_or("-".into(), |t| t.to_string())
-        )),
-        Line::raw(format!("observed  {}", ev.observed_at)),
-        Line::raw(format!(
-            "status    {}",
-            if acked { "acknowledged" } else { "open" }
-        )),
+        field("id", plain(ev.id.clone())),
+        field("kind", plain(ev.kind.clone())),
+        field(
+            "severity",
+            vec![
+                Span::styled(sev_label(ev.severity), sev_style(ev.severity)),
+                Span::styled(if ev.expected { " (expected)" } else { "" }, dim()),
+            ],
+        ),
+        field("source", source),
+        field(
+            "resource",
+            plain(format!(
+                "{} {}",
+                ev.resource_name.as_deref().unwrap_or(""),
+                ev.resource_id.as_deref().unwrap_or("")
+            )),
+        ),
+        field(
+            "actor",
+            plain(format!(
+                "{}{}",
+                ev.actor.as_deref().unwrap_or("-"),
+                if ev.trusted_actor { " (trusted)" } else { "" }
+            )),
+        ),
+        field(
+            "occurred",
+            plain(ev.occurred_at.map_or("-".into(), |t| t.to_string())),
+        ),
+        field("observed", plain(ev.observed_at.to_string())),
+        field(
+            "status",
+            vec![if acked {
+                Span::styled("acknowledged", Style::new().fg(Color::Green))
+            } else {
+                Span::styled("open", Style::new().fg(Color::Yellow))
+            }],
+        ),
         Line::raw(""),
     ];
     if !ev.details.is_null() {
@@ -862,35 +966,70 @@ fn draw_detail(f: &mut Frame, ev: &Event, acked: bool, scroll: u16) {
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .scroll((scroll, 0))
-            .block(Block::bordered().title(" event (a: ack, j/k: scroll, any other key: close) ")),
+            .block(
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::new().fg(ACCENT))
+                    .title(Span::styled(" event ", Style::new().bold()))
+                    .title_bottom(Line::styled(
+                        " a ack · j/k scroll · any other key closes ",
+                        dim(),
+                    )),
+            ),
         area,
     );
 }
 
 fn draw_help(f: &mut Frame) {
-    let area = centered(f.area(), 70, 26);
-    let text = "\
- tab, h/l, 1-3   switch between Events, Resources, Expectations
- j/k, ↑/↓        move; g/G first/last; PgUp/PgDn
- enter           event details (raw provider data)
- a               acknowledge / reopen the event
- A               acknowledge every event shown
- s               cycle the minimum severity
- u               show only open (unacknowledged) events
- /               search; c clears every filter
- n               new expectation: DURATION [resource=GLOB]
-                 [kind=GLOB] [reason], e.g. 2h kind=guest.* reboot
- d               delete the selected expectation
- r               reload now (it reloads every 2 seconds)
- mouse           click a tab or a row, click the selected event to
-                 open it; the wheel scrolls; a click closes popups
- q, esc          quit
-
- The TUI only reads what `maoline watch` records; it does not
- poll the clouds itself.";
+    let area = centered(f.area(), 70, 27);
+    let keys: [(&str, &str); 14] = [
+        (
+            "tab, h/l, 1-3",
+            "switch between Events, Resources, Expectations",
+        ),
+        ("j/k, ↑/↓", "move; g/G first/last; PgUp/PgDn"),
+        ("enter", "event details (raw provider data)"),
+        ("a", "acknowledge / reopen the event"),
+        ("A", "acknowledge every event shown"),
+        ("s", "cycle the minimum severity"),
+        ("u", "toggle open only (the default) / all events"),
+        ("/", "search; c clears every filter"),
+        ("n", "new expectation: DURATION [resource=GLOB]"),
+        ("", "[kind=GLOB] [reason], e.g. 2h kind=guest.* reboot"),
+        ("d", "delete the selected expectation"),
+        ("r", "reload now (it reloads every 2 seconds)"),
+        ("mouse", "click a tab or a row, click the selected event to"),
+        ("", "open it; the wheel scrolls; a click closes popups"),
+    ];
+    let key_style = Style::new().fg(ACCENT).bold();
+    let mut lines: Vec<Line> = keys
+        .iter()
+        .map(|(k, d)| {
+            Line::from(vec![
+                Span::styled(format!(" {k:<15}"), key_style),
+                Span::raw(*d),
+            ])
+        })
+        .collect();
+    lines.push(Line::from(vec![
+        Span::styled(format!(" {:<15}", "q, esc"), key_style),
+        Span::raw("quit"),
+    ]));
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        " The TUI only reads what `maoline watch` records; it does not",
+        dim(),
+    ));
+    lines.push(Line::styled(" poll the clouds itself.", dim()));
     f.render_widget(Clear, area);
     f.render_widget(
-        Paragraph::new(text).block(Block::bordered().title(" ★ help ")),
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::new().fg(ACCENT))
+                .title(Span::styled(" maoline · keys ", Style::new().bold()))
+                .title_bottom(Line::styled(" any key closes ", dim())),
+        ),
         area,
     );
 }
@@ -1026,6 +1165,10 @@ mod tests {
         assert_eq!(app.table.selected(), Some(0));
 
         app.key(KeyEvent::from(KeyCode::Char('a')));
+        // Open only is the default: `u` brings the acknowledged one back.
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(!buffer_text(&term).contains("✓ acked"));
+        app.key(KeyEvent::from(KeyCode::Char('u')));
         term.draw(|f| draw(f, &mut app)).unwrap();
         let text = buffer_text(&term);
         assert!(text.contains("✓ acked"), "{text}");

@@ -51,7 +51,8 @@ that its credentials work.
 - **Events**: newest first, coloured by severity, `●` marks open ones.
   `enter` shows the details and the raw provider data, `a` acknowledges,
   `A` acknowledges everything shown, `s` cycles the minimum severity, `u`
-  hides acknowledged events, `/` searches, `c` clears the filters.
+  toggles between open only (the default) and all events, `/` searches, `c`
+  resets the filters.
 - **Resources**: every source with its last poll, and the servers and
   instances it watches with their state and host.
 - **Expectations**: `n` adds one (`2h resource=web-* kind=guest.* reason`),
@@ -59,6 +60,11 @@ that its credentials work.
 
 `?` shows every key. The TUI reloads the state every two seconds; it does
 not poll the clouds itself.
+
+Sources are shown with a [Nerd Font](https://www.nerdfonts.com/) glyph per
+provider (OpenStack, OCI, Wasabi, guest) in the TUI and, on a terminal, in
+`maoline events` and `maoline status`. Set `MAOLINE_NO_ICONS` (to any value)
+to turn them off.
 
 ## Running the watcher
 

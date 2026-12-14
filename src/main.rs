@@ -3,6 +3,7 @@
 mod complete;
 mod config;
 mod event;
+mod glyph;
 mod notify;
 mod rules;
 mod sources;
@@ -235,7 +236,7 @@ fn run() -> Result<()> {
             let mut w = watch::Watcher::new(cfg, store)?;
             if once {
                 let ev = w.poll_once()?;
-                print_events(&ev, &Default::default(), false);
+                print_events(&ev, &Default::default(), &Default::default(), false);
                 Ok(())
             } else {
                 w.run()
@@ -248,7 +249,7 @@ fn run() -> Result<()> {
             if ev.is_empty() {
                 println!("no new events");
             }
-            print_events(&ev, &Default::default(), false);
+            print_events(&ev, &Default::default(), &Default::default(), false);
             Ok(())
         }
         Some(Cmd::Events {
@@ -280,12 +281,13 @@ fn run() -> Result<()> {
                 .collect();
             let skip = ev.len().saturating_sub(limit);
             ev.drain(..skip);
+            let kinds = source_kinds(&store);
             if json {
                 for e in &ev {
                     println!("{}", serde_json::to_string(e)?);
                 }
             } else {
-                print_events(&ev, &acks, true);
+                print_events(&ev, &acks, &kinds, true);
             }
             Ok(())
         }
@@ -558,8 +560,38 @@ fn paint(sev: Severity, text: &str, color: bool) -> String {
     format!("\x1b[{code}m{text}\x1b[0m")
 }
 
-fn print_events(events: &[Event], acks: &std::collections::BTreeSet<String>, show_ack: bool) {
-    let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+/// Source name -> provider kind, from the recorded status.
+fn source_kinds(store: &Store) -> std::collections::BTreeMap<String, String> {
+    store
+        .load_status()
+        .map(|st| st.into_iter().map(|(n, s)| (n, s.kind)).collect())
+        .unwrap_or_default()
+}
+
+/// A provider glyph (coloured on a terminal) plus a space, or two spaces
+/// when the source has none, so the columns stay aligned. Empty when icons
+/// are off or stdout is not a terminal.
+fn icon_prefix(name: &str, kind: Option<&str>, color: bool) -> String {
+    if !color || !glyph::enabled() {
+        return String::new();
+    }
+    match glyph::for_source(name, kind) {
+        Some(i) => {
+            let (r, g, b) = i.rgb;
+            format!("\x1b[38;2;{r};{g};{b}m{}\x1b[0m ", i.glyph)
+        }
+        None => "  ".into(),
+    }
+}
+
+fn print_events(
+    events: &[Event],
+    acks: &std::collections::BTreeSet<String>,
+    kinds: &std::collections::BTreeMap<String, String>,
+    show_ack: bool,
+) {
+    let tty = std::io::stdout().is_terminal();
+    let color = tty && std::env::var_os("NO_COLOR").is_none();
     for e in events {
         let mark = if show_ack && acks.contains(&e.id) {
             " "
@@ -568,11 +600,16 @@ fn print_events(events: &[Event], acks: &std::collections::BTreeSet<String>, sho
         } else {
             ""
         };
+        let icon = icon_prefix(&e.source, kinds.get(&e.source).map(String::as_str), tty);
         println!(
-            "{mark}{}  {}  {}  {:<24} {:<26} {}{}",
+            "{mark}{}  {}  {}  {icon}{:<24} {:<26} {}{}",
             &e.id[..8],
             e.time().strftime("%Y-%m-%d %H:%M"),
-            paint(e.severity, &format!("{:<8}", e.severity), color),
+            paint(
+                e.severity,
+                &format!("{:<8}", glyph::severity_label(e.severity)),
+                color
+            ),
             truncate(&format!("{}/{}", e.source, e.resource_label()), 24),
             e.kind,
             e.summary,
@@ -619,8 +656,9 @@ fn print_status(store: &Store, json: bool) -> Result<()> {
             (None, Some(t)) => format!("ok at {}", t.strftime("%Y-%m-%d %H:%M:%S")),
             (None, None) => "never polled".into(),
         };
+        let icon = icon_prefix(name, Some(&s.kind), std::io::stdout().is_terminal());
         println!(
-            "{name:<16} {:<32} {state}",
+            "{icon}{name:<16} {:<32} {state}",
             s.summary.as_deref().unwrap_or("-")
         );
     }
