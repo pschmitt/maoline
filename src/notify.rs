@@ -43,7 +43,7 @@ pub fn body(ev: &Event) -> String {
 
 pub fn send(n: &NotifyConfig, ev: &Event) -> Result<()> {
     match n {
-        NotifyConfig::Command { command, .. } => run_command(command, ev),
+        NotifyConfig::Command { command, .. } => run_command(command, ev, Duration::from_secs(60)),
         NotifyConfig::Webhook {
             url,
             headers,
@@ -92,7 +92,8 @@ fn check(resp: reqwest::blocking::Response) -> Result<()> {
     Ok(())
 }
 
-fn run_command(command: &[String], ev: &Event) -> Result<()> {
+/// Run `command` (no shell) with the event on stdin and in `MAOLINE_*`.
+pub fn run_command(command: &[String], ev: &Event, timeout: Duration) -> Result<()> {
     let mut child = Command::new(&command[0])
         .args(&command[1..])
         .env("MAOLINE_EVENT_ID", &ev.id)
@@ -112,7 +113,7 @@ fn run_command(command: &[String], ev: &Event) -> Result<()> {
         let _ = serde_json::to_writer(&mut stdin, ev);
         let _ = stdin.write_all(b"\n");
     }
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
             if !status.success() {
@@ -123,18 +124,22 @@ fn run_command(command: &[String], ev: &Event) -> Result<()> {
         if Instant::now() > deadline {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("{} took longer than 60 seconds", command[0]);
+            bail!("{} took longer than {}s", command[0], timeout.as_secs());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
 }
 
-/// Send an event to every notifier whose minimum severity it reaches.
-/// Failures are reported on stderr; they do not stop the others.
-pub fn dispatch(notifiers: &[NotifyConfig], ev: &Event) -> usize {
+/// Deliver an event as the rules say: to the notifiers whose minimum
+/// severity it reaches (unless `silenced`), and to the `named` ones
+/// regardless. Each notifier gets it at most once. Failures are reported
+/// on stderr; they do not stop the others.
+pub fn deliver(notifiers: &[NotifyConfig], ev: &Event, silenced: bool, named: &[String]) -> usize {
     let mut failed = 0;
     for n in notifiers {
-        if ev.severity < n.min_severity() {
+        let by_name = n.name().is_some_and(|x| named.iter().any(|m| m == x));
+        let by_severity = !silenced && ev.severity >= n.min_severity();
+        if !by_name && !by_severity {
             continue;
         }
         if let Err(e) = send(n, ev) {
@@ -159,11 +164,12 @@ mod tests {
             out.display()
         );
         let n = NotifyConfig::Command {
+            name: None,
             command: vec!["sh".into(), "-c".into(), script],
             min_severity: Severity::Info,
         };
         let ev = Event::new("s", "guest.reboot", Severity::Warning, "k", "hello".into());
-        assert_eq!(dispatch(&[n], &ev), 0);
+        assert_eq!(deliver(&[n], &ev, false, &[]), 0);
         let got: Event =
             serde_json::from_str(&std::fs::read_to_string(out.with_extension("json")).unwrap())
                 .unwrap();
@@ -178,12 +184,33 @@ mod tests {
     #[test]
     fn below_minimum_is_skipped_and_failures_counted() {
         let n = NotifyConfig::Command {
+            name: None,
             command: vec!["false".into()],
             min_severity: Severity::Critical,
         };
         let ev = Event::new("s", "k", Severity::Warning, "k", "x".into());
-        assert_eq!(dispatch(std::slice::from_ref(&n), &ev), 0);
+        assert_eq!(deliver(std::slice::from_ref(&n), &ev, false, &[]), 0);
         let crit = Event::new("s", "k", Severity::Critical, "k", "x".into());
-        assert_eq!(dispatch(&[n], &crit), 1);
+        assert_eq!(deliver(&[n], &crit, false, &[]), 1);
+    }
+
+    #[test]
+    fn silenced_and_named_delivery() {
+        let dir = std::env::temp_dir().join(format!("maoline-deliver-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = |n: &str| {
+            let f = dir.join(n);
+            NotifyConfig::Command {
+                name: Some(n.into()),
+                command: vec!["sh".into(), "-c".into(), format!("cat > {}", f.display())],
+                min_severity: Severity::Info,
+            }
+        };
+        let ns = [mark("a"), mark("b")];
+        let ev = Event::new("s", "k", Severity::Critical, "k", "x".into());
+        deliver(&ns, &ev, true, &["b".to_string()]);
+        assert!(!dir.join("a").exists());
+        assert!(dir.join("b").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

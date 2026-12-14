@@ -634,7 +634,7 @@ fn print_events(
         };
         let icon = icon_prefix(&e.source, kinds.get(&e.source).map(String::as_str), tty);
         println!(
-            "{mark}{}  {}  {}  {icon}{:<24} {:<26} {}{}",
+            "{mark}{}  {}  {}  {icon}{:<24} {:<26} {}{}{}",
             &e.id[..8],
             e.time().strftime("%Y-%m-%d %H:%M"),
             paint(
@@ -649,6 +649,11 @@ fn print_events(
                 " (maintenance)"
             } else {
                 ""
+            },
+            match e.actions.iter().filter(|a| !a.ok).count() {
+                _ if e.actions.is_empty() => String::new(),
+                0 => format!(" [{} action(s)]", e.actions.len()),
+                n => format!(" [{} action(s), {n} failed]", e.actions.len()),
             }
         );
     }

@@ -78,6 +78,23 @@ pub struct Event {
     pub summary: String,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub details: serde_json::Value,
+    /// The `[[rule]]`s that matched, and what their command actions did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionRecord>,
+}
+
+/// One action a rule took on an event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActionRecord {
+    pub rule: String,
+    /// `severity`, `silence`, `notify` or `command`.
+    pub action: String,
+    /// What it did, e.g. the command line or the notifiers.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl Event {
@@ -98,6 +115,7 @@ impl Event {
             in_maintenance: false,
             summary,
             details: serde_json::Value::Null,
+            actions: Vec::new(),
         }
     }
 

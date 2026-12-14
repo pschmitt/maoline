@@ -43,6 +43,9 @@ It cannot prove that a determined provider did nothing; see the
   [maintenance windows](docs/maintenance-windows.md).
 - **Notifications**: ntfy, a JSON webhook or a command, each with its own
   minimum severity. See [notifications](docs/notifications.md).
+- **Rules and actions**: per kind, source, resource or severity, change the
+  severity, silence, page particular notifiers or run a command (for
+  example, hold a host's remote disk unlock). See [rules](docs/rules.md).
 - **CLI and TUI**: list, inspect and acknowledge events; the TUI shows
   events, watched resources and maintenance windows. See [usage](docs/usage.md).
 - **Web dashboard**: the same in a browser, plus a page per host (facts,
@@ -88,6 +91,7 @@ Run `maoline watch` as a service; [usage](docs/usage.md) has the details.
 | [Events](docs/events.md) | Every event kind and its severity |
 | [Maintenance windows](docs/maintenance-windows.md) | Announcing maintenance, trusted users |
 | [Notifications](docs/notifications.md) | ntfy, webhooks and commands |
+| [Rules](docs/rules.md) | Matching events and acting on them |
 | [Nix](docs/nix.md) | Flake package, NixOS and Home Manager modules |
 | [Development](docs/development.md) | Building, testing, layout |
 | [Changelog](CHANGELOG.md) | Release notes |

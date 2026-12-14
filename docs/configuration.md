@@ -103,10 +103,17 @@ Present (even empty) to turn the [guest checks](guest.md) on.
 ## `[[notify]]`
 
 See [notifications](notifications.md). Every notifier has `min_severity`
-(`info`, `warning`, `critical`; default `warning`).
+(`info`, `warning`, `critical`; default `warning`) and an optional `name`,
+by which [rules](rules.md) address it.
 
 | `type` | Keys |
 | --- | --- |
 | `ntfy` | `url` (server and topic), `token_file` |
 | `webhook` | `url`, `headers` (table), `token_file` (sent as a bearer token) |
 | `command` | `command` (argv list) |
+
+## `[[rule]]`
+
+See [rules](rules.md): `name`, the conditions `kinds`, `sources`,
+`resources`, `min_severity`, `in_maintenance`, `trusted_actor`, `stop`, and
+`actions`.

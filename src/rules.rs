@@ -1,8 +1,11 @@
 //! What happens to an event between its source and the log: ignore rules,
-//! severity overrides and maintenance windows.
+//! severity overrides, maintenance windows, then the `[[rule]]`s and
+//! their actions.
 
-use crate::config::Config;
-use crate::event::{Event, Severity};
+use std::time::Duration;
+
+use crate::config::{ActionConfig, Config, RuleConfig};
+use crate::event::{ActionRecord, Event, Severity};
 use crate::maintenance::MaintenanceWindow;
 
 /// Apply the configuration and the active maintenance windows. Returns `None` for
@@ -35,6 +38,129 @@ fn severity_override(cfg: &Config, kind: &str) -> Option<Severity> {
         .filter(|(p, _)| glob_match::glob_match(p, kind))
         .max_by_key(|(p, _)| p.len())
         .map(|(_, s)| *s)
+}
+
+/// What the `[[rule]]`s decided for one event.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// Do not send it to the notifiers that would get it by severity.
+    pub silenced: bool,
+    /// Notifiers (by name) that get it whatever their minimum severity.
+    pub notify: Vec<String>,
+    /// Commands to run: rule name, arguments (placeholders filled in),
+    /// timeout.
+    pub commands: Vec<(String, Vec<String>, Duration)>,
+}
+
+fn any_glob(patterns: &[String], value: &str) -> bool {
+    patterns.is_empty() || patterns.iter().any(|p| glob_match::glob_match(p, value))
+}
+
+fn matches(r: &RuleConfig, ev: &Event) -> bool {
+    any_glob(&r.kinds, &ev.kind)
+        && any_glob(&r.sources, &ev.source)
+        && (r.resources.is_empty()
+            || [ev.resource_id.as_deref(), ev.resource_name.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|v| any_glob(&r.resources, v)))
+        && r.min_severity.is_none_or(|m| ev.severity >= m)
+        && r.in_maintenance.is_none_or(|m| ev.in_maintenance == m)
+        && r.trusted_actor.is_none_or(|t| ev.trusted_actor == t)
+}
+
+/// Fill `{kind}`, `{resource_name}`, ... into one argument.
+pub fn fill(template: &str, ev: &Event) -> String {
+    let resource_id = ev.resource_id.as_deref().unwrap_or("");
+    let resource_name = ev.resource_name.as_deref().unwrap_or(resource_id);
+    [
+        ("{id}", ev.id.as_str()),
+        ("{kind}", ev.kind.as_str()),
+        ("{severity}", ev.severity.as_str()),
+        ("{source}", ev.source.as_str()),
+        ("{resource}", ev.resource_label()),
+        ("{resource_id}", resource_id),
+        ("{resource_name}", resource_name),
+        ("{summary}", ev.summary.as_str()),
+        ("{actor}", ev.actor.as_deref().unwrap_or("")),
+    ]
+    .into_iter()
+    .fold(template.to_string(), |s, (k, v)| s.replace(k, v))
+}
+
+/// Run the `[[rule]]`s over an event, in order. Severity changes apply to
+/// the event at once (later rules see them); `None` when a rule ignores
+/// it. What was decided is recorded on the event.
+pub fn evaluate(rules: &[RuleConfig], mut ev: Event) -> Option<(Event, Outcome)> {
+    let mut out = Outcome::default();
+    for r in rules {
+        if !matches(r, &ev) {
+            continue;
+        }
+        for a in &r.actions {
+            let (action, detail) = match a {
+                ActionConfig::Ignore => return None,
+                ActionConfig::Severity { severity } => {
+                    let d = format!("{} → {severity}", ev.severity);
+                    ev.severity = *severity;
+                    ("severity", d)
+                }
+                ActionConfig::Silence => {
+                    out.silenced = true;
+                    ("silence", String::new())
+                }
+                ActionConfig::Notify { notifiers } => {
+                    for n in notifiers {
+                        if !out.notify.contains(n) {
+                            out.notify.push(n.clone());
+                        }
+                    }
+                    ("notify", notifiers.join(", "))
+                }
+                ActionConfig::Command {
+                    command,
+                    timeout_seconds,
+                } => {
+                    let args: Vec<String> = command.iter().map(|c| fill(c, &ev)).collect();
+                    out.commands.push((
+                        r.name.clone(),
+                        args,
+                        Duration::from_secs(*timeout_seconds),
+                    ));
+                    // Recorded once it ran.
+                    continue;
+                }
+            };
+            ev.actions.push(ActionRecord {
+                rule: r.name.clone(),
+                action: action.into(),
+                detail,
+                ok: true,
+                error: None,
+            });
+        }
+        if r.stop {
+            break;
+        }
+    }
+    Some((ev, out))
+}
+
+/// Run the commands an outcome asks for and record each on the event.
+pub fn run_commands(ev: &mut Event, out: &Outcome) {
+    for (rule, args, timeout) in &out.commands {
+        let res = crate::notify::run_command(args, ev, *timeout);
+        if let Err(e) = &res {
+            eprintln!("maoline: rule {rule:?}: {} failed: {e:#}", args[0]);
+        }
+        ev.actions.push(ActionRecord {
+            rule: rule.clone(),
+            action: "command".into(),
+            detail: args.join(" "),
+            ok: res.is_ok(),
+            error: res.err().map(|e| format!("{e:#}")),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -76,5 +202,95 @@ ignore = ["instance.new"]
         let e = apply(&cfg, &[exp], ev("guest.reboot")).unwrap();
         assert!(e.in_maintenance);
         assert_eq!(e.severity, Severity::Info);
+    }
+
+    #[test]
+    fn rules_match_and_act() {
+        let cfg = Config::parse(
+            r#"
+[[notify]]
+name = "pager"
+type = "command"
+command = ["true"]
+min_severity = "critical"
+
+[[rule]]
+name = "noise"
+kinds = ["guest.reboot"]
+actions = [{ type = "ignore" }]
+
+[[rule]]
+name = "compromise"
+kinds = ["guest.clone_*"]
+min_severity = "critical"
+in_maintenance = false
+actions = [
+  { type = "notify", notifiers = ["pager"] },
+  { type = "command", command = ["hold", "{resource_name}", "--reason", "maoline: {kind}"] },
+]
+
+[[rule]]
+name = "quiet buckets"
+sources = ["wasabi"]
+resources = ["restic-*"]
+stop = true
+actions = [{ type = "severity", severity = "info" }, { type = "silence" }]
+
+[[rule]]
+name = "never reached"
+actions = [{ type = "severity", severity = "critical" }]
+"#,
+        )
+        .unwrap();
+        let ev = |src: &str, kind: &str, sev| {
+            Event::new(src, kind, sev, "k", "s".into()).resource("id-1", Some("web-01"))
+        };
+        assert!(evaluate(&cfg.rule, ev("g", "guest.reboot", Severity::Info)).is_none());
+
+        let (e, out) = evaluate(
+            &cfg.rule,
+            ev("g", "guest.clone_suspected", Severity::Critical),
+        )
+        .unwrap();
+        assert_eq!(out.notify, ["pager"]);
+        assert_eq!(
+            out.commands[0].1,
+            [
+                "hold",
+                "web-01",
+                "--reason",
+                "maoline: guest.clone_suspected"
+            ]
+        );
+        // "never reached" still applies: no stop in "compromise".
+        assert_eq!(e.severity, Severity::Critical);
+        assert_eq!(e.actions.len(), 2);
+
+        let mut w = ev("g", "guest.clone_suspected", Severity::Critical);
+        w.in_maintenance = true;
+        let (_, out) = evaluate(&cfg.rule, w).unwrap();
+        assert!(out.commands.is_empty());
+
+        let b = Event::new(
+            "wasabi",
+            "bucket.shrunk",
+            Severity::Critical,
+            "k",
+            "s".into(),
+        )
+        .resource("restic-x", Some("restic-x"));
+        let (e, out) = evaluate(&cfg.rule, b).unwrap();
+        assert!(out.silenced);
+        assert_eq!(e.severity, Severity::Info, "stop keeps later rules out");
+    }
+
+    #[test]
+    fn rules_reject_unknown_notifiers() {
+        let bad = r#"
+[[rule]]
+name = "x"
+actions = [{ type = "notify", notifiers = ["nope"] }]
+"#;
+        assert!(Config::parse(bad).is_err());
     }
 }

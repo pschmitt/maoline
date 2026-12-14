@@ -969,6 +969,26 @@ fn draw_detail(
         ),
         Line::raw(""),
     ];
+    for a in &ev.actions {
+        let (mark, style) = if a.ok {
+            ("✓", Style::new().fg(Color::Green))
+        } else {
+            ("✗", Style::new().fg(Color::Red))
+        };
+        let mut spans = vec![
+            Span::styled(format!("{mark} "), style),
+            Span::styled(format!("{} ", a.rule), Style::new().bold()),
+            Span::styled(format!("{} ", a.action), Style::new().fg(ACCENT)),
+            Span::raw(a.detail.clone()),
+        ];
+        if let Some(e) = &a.error {
+            spans.push(Span::styled(format!(" ({e})"), Style::new().fg(Color::Red)));
+        }
+        lines.push(Line::from(spans));
+    }
+    if !ev.actions.is_empty() {
+        lines.push(Line::raw(""));
+    }
     if !ev.details.is_null() {
         let pretty = serde_json::to_string_pretty(&ev.details).unwrap_or_default();
         lines.extend(pretty.lines().map(|l| Line::raw(l.to_string())));

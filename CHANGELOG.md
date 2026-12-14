@@ -29,6 +29,10 @@
   `maoline events`, as in the dashboard; JSON and config are unchanged.
 - TUI: a new look (rounded frames, accent colour, header badge, key-hint
   footer, highlighted selection), and it starts with "open only" on.
+- Rules and actions: `[[rule]]` blocks match events by kind, source,
+  resource, severity, maintenance window and trusted actor, and change the
+  severity, ignore, silence, send to named notifiers or run a command.
+  What they did is recorded on the event. Notifiers take a `name`.
 - Skip ephemeral resources by name or tag (`exclude_names`,
   `exclude_tags`) in OpenStack, OCI and Wasabi sources; skipped resources
   are never reported, not even when they go away.

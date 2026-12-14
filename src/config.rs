@@ -41,8 +41,69 @@ pub struct Config {
     pub guest: Option<GuestConfig>,
     #[serde(default)]
     pub notify: Vec<NotifyConfig>,
+    /// What to do with matching events, in order. See `docs/rules.md`.
+    #[serde(default)]
+    pub rule: Vec<RuleConfig>,
     #[serde(default)]
     pub web: Option<WebConfig>,
+}
+
+/// A rule: which events it matches and what it does with them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleConfig {
+    pub name: String,
+    /// Event kinds (globs); empty: every kind.
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    /// Source names (globs); empty: every source.
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// Resource ids or names (globs); empty: any resource.
+    #[serde(default)]
+    pub resources: Vec<String>,
+    /// Only events at least this severe (after earlier rules).
+    #[serde(default)]
+    pub min_severity: Option<Severity>,
+    /// Only events inside (`true`) or outside (`false`) a maintenance
+    /// window.
+    #[serde(default)]
+    pub in_maintenance: Option<bool>,
+    /// Only events by a trusted (`true`) or untrusted (`false`) actor.
+    #[serde(default)]
+    pub trusted_actor: Option<bool>,
+    /// Do not look at later rules once this one matched.
+    #[serde(default)]
+    pub stop: bool,
+    pub actions: Vec<ActionConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum ActionConfig {
+    /// Set the severity.
+    Severity { severity: Severity },
+    /// Drop the event: it is neither logged nor notified.
+    Ignore,
+    /// Log the event, but do not send it to the notifiers that would get
+    /// it by their `min_severity`.
+    Silence,
+    /// Send it to these notifiers (by `name`), whatever their
+    /// `min_severity`.
+    Notify { notifiers: Vec<String> },
+    /// Run a command (no shell). `{kind}`, `{severity}`, `{source}`,
+    /// `{resource}`, `{resource_id}`, `{resource_name}`, `{summary}`,
+    /// `{actor}` and `{id}` in its arguments are replaced; the event is on
+    /// stdin as JSON and in `MAOLINE_*` variables.
+    Command {
+        command: Vec<String>,
+        #[serde(default = "default_action_timeout")]
+        timeout_seconds: u64,
+    },
+}
+
+fn default_action_timeout() -> u64 {
+    60
 }
 
 /// The web dashboard (`maoline web`, or inside `maoline watch`).
@@ -359,12 +420,17 @@ fn default_clock_threshold() -> f64 {
 pub enum NotifyConfig {
     /// Run a command with the event as JSON on stdin.
     Command {
+        /// For `notify` actions of rules.
+        #[serde(default)]
+        name: Option<String>,
         command: Vec<String>,
         #[serde(default = "default_min")]
         min_severity: Severity,
     },
     /// POST the event as JSON.
     Webhook {
+        #[serde(default)]
+        name: Option<String>,
         url: String,
         #[serde(default)]
         headers: BTreeMap<String, String>,
@@ -376,6 +442,8 @@ pub enum NotifyConfig {
     },
     /// Publish to an ntfy topic.
     Ntfy {
+        #[serde(default)]
+        name: Option<String>,
         url: String,
         #[serde(default)]
         token_file: Option<PathBuf>,
@@ -389,6 +457,14 @@ fn default_min() -> Severity {
 }
 
 impl NotifyConfig {
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            NotifyConfig::Command { name, .. }
+            | NotifyConfig::Webhook { name, .. }
+            | NotifyConfig::Ntfy { name, .. } => name.as_deref(),
+        }
+    }
+
     pub fn min_severity(&self) -> Severity {
         match self {
             NotifyConfig::Command { min_severity, .. }
@@ -471,11 +547,41 @@ impl Config {
                 }
             }
         }
+        let mut notifiers = std::collections::BTreeSet::new();
         for n in &self.notify {
             if let NotifyConfig::Command { command, .. } = n
                 && command.is_empty()
             {
                 bail!("notify command must not be empty");
+            }
+            if let Some(name) = n.name()
+                && !notifiers.insert(name)
+            {
+                bail!("notifier name {name:?} is used twice");
+            }
+        }
+        let mut rules = std::collections::BTreeSet::new();
+        for r in &self.rule {
+            if !rules.insert(&r.name) {
+                bail!("rule name {:?} is used twice", r.name);
+            }
+            if r.actions.is_empty() {
+                bail!("rule {:?} has no actions", r.name);
+            }
+            for a in &r.actions {
+                match a {
+                    ActionConfig::Notify { notifiers: names } => {
+                        for n in names {
+                            if !notifiers.contains(n.as_str()) {
+                                bail!("rule {:?}: no notifier named {n:?}", r.name);
+                            }
+                        }
+                    }
+                    ActionConfig::Command { command, .. } if command.is_empty() => {
+                        bail!("rule {:?}: command must not be empty", r.name);
+                    }
+                    _ => {}
+                }
             }
         }
         Ok(())

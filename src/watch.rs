@@ -134,13 +134,23 @@ impl Watcher {
         }
 
         let mut fresh = Vec::new();
+        let mut outcomes = Vec::new();
         for ev in raw {
             let Some(ev) = rules::apply(&self.cfg, &windows, ev) else {
                 continue;
             };
-            if self.known.insert(ev.id.clone()) {
-                fresh.push(ev);
+            if self.known.contains(&ev.id) {
+                continue;
             }
+            let Some((mut ev, out)) = rules::evaluate(&self.cfg.rule, ev) else {
+                continue;
+            };
+            self.known.insert(ev.id.clone());
+            // Protective actions (a hold on an unlock, ...) first: they
+            // matter more than the record of them.
+            rules::run_commands(&mut ev, &out);
+            fresh.push(ev);
+            outcomes.push(out);
         }
         // Log first, then notify: a crash in between loses a notification,
         // never an event.
@@ -157,8 +167,8 @@ impl Watcher {
         state.retain(|name, _| configured.contains(name));
         self.store.save_state(&state)?;
         self.store.save_status(&status)?;
-        for ev in &fresh {
-            notify::dispatch(&self.cfg.notify, ev);
+        for (ev, out) in fresh.iter().zip(&outcomes) {
+            notify::deliver(&self.cfg.notify, ev, out.silenced, &out.notify);
         }
         Ok(fresh)
     }
