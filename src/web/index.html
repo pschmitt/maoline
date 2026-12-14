@@ -67,6 +67,7 @@ form.exp input { flex: 1 1 140px; }
 .st { font-size: 12px; font-weight: 650; border-radius: 10px; padding: 1px 8px; border: 1px solid var(--line); }
 .st.good { color: var(--ok); } .st.bad { color: var(--crit); }
 a.host { color: inherit; font-weight: 600; }
+.hostcell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
 .prov { display: inline-flex; align-items: center; gap: 4px; }
 .prov svg, .prov img { width: 14px; height: 14px; flex: none; }
 .prov.openstack svg { color: #ed1944; } .prov.guest svg { color: var(--muted); }
@@ -273,7 +274,7 @@ function renderHosts() {
   $("hosts").innerHTML = hosts.map((r) => {
     const evs = eventsFor(r);
     const f = r.facts || {};
-    return `<tr><td><a class="host" href="${hostHref(r)}">${esc(r.name)}</a> ${provTag(r.source)}</td>
+    return `<tr><td><div class="hostcell"><a class="host" href="${hostHref(r)}">${esc(r.name)}</a>${provTag(r.source)}</div></td>
       <td class="${goodState(r.state) ? "ok" : "bad"}">${esc(r.state)}${f.power && f.power !== "running" ? " / " + esc(f.power) : ""}</td>
       <td class="hide-sm"><code>${esc(r.location)}</code></td>
       <td class="hide-sm">${esc(f.flavor || f.shape || f.product || "")}</td>
