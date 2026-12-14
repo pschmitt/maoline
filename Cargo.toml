@@ -14,7 +14,7 @@ categories = ["command-line-utilities"]
 anyhow = "1"
 base64 = "0.22"
 clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
-clap_complete = "4.5"
+clap_complete = { version = "4.5", features = ["unstable-dynamic"] }
 glob-match = "0.2"
 jiff = { version = "0.2", features = ["serde"] }
 libc = "0.2"

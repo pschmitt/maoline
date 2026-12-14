@@ -32,7 +32,7 @@ with the same `--state-dir`, to see its events.
 | `maoline notify-test` | Send a test event through every notifier |
 | `maoline config check` | Validate the configuration |
 | `maoline config example` | Print an example configuration |
-| `maoline completions SHELL` | Shell completions (bash, zsh, fish, ...) |
+| `maoline completions SHELL` | Shell completion script (bash, zsh, fish, elvish, powershell); it asks maoline as you type, so event ids, expectation ids, sources, kinds and resources complete from the state directory |
 
 Event ids are 16 hex digits; any unique prefix works. `maoline events`
 marks open (unacknowledged) events with `*`.

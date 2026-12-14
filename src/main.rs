@@ -1,5 +1,6 @@
 //! maoline: watch what your cloud provider does to your VMs.
 
+mod complete;
 mod config;
 mod event;
 mod notify;
@@ -15,16 +16,31 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::{ArgValueCandidates, CompleteEnv};
 use jiff::{SignedDuration, Timestamp};
 
 use config::Config;
 use event::{Event, Severity};
 use store::{Expectation, Store};
 
+/// Help in maoline's colours: red headings, yellow flags, cyan values.
+const STYLES: clap::builder::Styles = {
+    use clap::builder::styling::{AnsiColor, Effects, Styles};
+    Styles::styled()
+        .header(AnsiColor::Red.on_default().effects(Effects::BOLD))
+        .usage(AnsiColor::Red.on_default().effects(Effects::BOLD))
+        .literal(AnsiColor::Yellow.on_default().effects(Effects::BOLD))
+        .placeholder(AnsiColor::Cyan.on_default())
+        .valid(AnsiColor::Green.on_default())
+        .invalid(AnsiColor::Red.on_default().effects(Effects::BOLD))
+        .error(AnsiColor::Red.on_default().effects(Effects::BOLD))
+};
+
 #[derive(Parser)]
 #[command(
     name = "maoline",
     version,
+    styles = STYLES,
     about = "Watch what your cloud provider does to your VMs",
     long_about = "Watch what your cloud provider does to your VMs: OpenStack instance \
 actions and host moves, OCI audit events and maintenance, and from inside the VM \
@@ -74,10 +90,10 @@ enum Cmd {
         #[arg(short = 'u', long)]
         unacked: bool,
         /// Only this source
-        #[arg(long)]
+        #[arg(long, add = ArgValueCandidates::new(complete::sources))]
         source: Option<String>,
         /// Only kinds matching this glob, e.g. 'guest.*'
-        #[arg(short, long)]
+        #[arg(short, long, add = ArgValueCandidates::new(complete::kinds))]
         kind: Option<String>,
         /// Print JSON lines
         #[arg(long)]
@@ -86,11 +102,13 @@ enum Cmd {
     /// Show one event in full
     Show {
         /// Event id (a unique prefix is enough)
+        #[arg(add = ArgValueCandidates::new(complete::event_ids))]
         id: String,
     },
     /// Acknowledge events, so they no longer count as open
     Ack {
         /// Event ids (unique prefixes are enough)
+        #[arg(add = ArgValueCandidates::new(complete::open_event_ids))]
         ids: Vec<String>,
         /// Acknowledge every open event
         #[arg(long, conflicts_with = "ids")]
@@ -101,13 +119,13 @@ enum Cmd {
         /// How long from now, e.g. 30m, 2h, 1d
         duration: String,
         /// Only this resource (id or name, glob allowed)
-        #[arg(short, long)]
+        #[arg(short, long, add = ArgValueCandidates::new(complete::resources))]
         resource: Option<String>,
         /// Only this source
-        #[arg(long)]
+        #[arg(long, add = ArgValueCandidates::new(complete::sources))]
         source: Option<String>,
         /// Only these kinds (glob, repeatable)
-        #[arg(short, long)]
+        #[arg(short, long, add = ArgValueCandidates::new(complete::kinds))]
         kind: Vec<String>,
         /// Why (shown in the TUI and the event)
         #[arg(short = 'm', long, default_value = "")]
@@ -119,7 +137,10 @@ enum Cmd {
         json: bool,
     },
     /// Remove an expectation
-    Unexpect { id: String },
+    Unexpect {
+        #[arg(add = ArgValueCandidates::new(complete::expectation_ids))]
+        id: String,
+    },
     /// Show the sources, what they watch and how their last poll went
     Status {
         #[arg(long)]
@@ -137,8 +158,13 @@ enum Cmd {
         #[command(subcommand)]
         action: ConfigCmd,
     },
-    /// Print shell completions
-    Completions { shell: clap_complete::Shell },
+    /// Print the shell completion script: it asks maoline for candidates
+    /// (event ids, sources, ...) as you type. Install it like
+    /// `maoline completions zsh > ~/.zfunc/_maoline`
+    Completions {
+        #[arg(value_parser = ["bash", "elvish", "fish", "powershell", "zsh"])]
+        shell: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -152,6 +178,9 @@ enum ConfigCmd {
 }
 
 fn main() {
+    // Answers the shell's completion requests (COMPLETE=zsh maoline -- ...)
+    // and exits; otherwise it does nothing.
+    CompleteEnv::with_factory(Cli::command).complete();
     if let Err(e) = run() {
         eprintln!("maoline: {e:#}");
         std::process::exit(1);
@@ -420,12 +449,31 @@ fn run() -> Result<()> {
             }
         },
         Some(Cmd::Completions { shell }) => {
-            clap_complete::generate(
-                shell,
-                &mut Cli::command(),
+            let shells = clap_complete::env::Shells::builtins();
+            let completer = shells
+                .completer(&shell)
+                .ok_or_else(|| anyhow::anyhow!("unknown shell {shell}"))?;
+            let mut script = Vec::new();
+            completer.write_registration(
+                "COMPLETE",
                 "maoline",
-                &mut std::io::stdout(),
-            );
+                "maoline",
+                "maoline",
+                &mut script,
+            )?;
+            let mut script = String::from_utf8(script)?;
+            if shell == "zsh" {
+                // Autoloaded from $fpath as _maoline, the file's body runs on
+                // the first Tab: complete right away instead of only
+                // registering for the next one.
+                script = script.replace(
+                    "compdef _clap_dynamic_completer_maoline maoline",
+                    "if [[ \"${funcstack[1]}\" == _maoline ]]; then\n    \
+                     _clap_dynamic_completer_maoline \"$@\"\nelse\n    \
+                     compdef _clap_dynamic_completer_maoline maoline\nfi",
+                );
+            }
+            print!("{script}");
             Ok(())
         }
     }
