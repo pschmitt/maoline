@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="512" height="512" shape-rendering="crispEdges">
+<title>maoline</title>
+<rect width="32" height="32" rx="6" fill="#c4161c" shape-rendering="geometricPrecision"/>
+<!-- face -->
+<rect x="6" y="12" width="20" height="16" rx="5" fill="#f6d3b0" shape-rendering="geometricPrecision"/>
+<!-- cap -->
+<path d="M4,13 Q4,3 16,3 Q28,3 28,13 Z" fill="#4f5d3b" shape-rendering="geometricPrecision"/>
+<rect x="5" y="12" width="22" height="3" fill="#2f3822"/>
+<polygon points="16.0,3.6 17.1,6.7 20.4,6.8 17.8,8.8 18.7,11.9 16.0,10.1 13.3,11.9 14.2,8.8 11.6,6.8 14.9,6.7" fill="#ff2a2a" shape-rendering="geometricPrecision"/>
+<!-- eyes -->
+<rect x="11" y="17" width="3" height="4" fill="#1e130d"/>
+<rect x="19" y="17" width="3" height="4" fill="#1e130d"/>
+<rect x="12" y="17" width="1" height="1" fill="#fff"/>
+<rect x="20" y="17" width="1" height="1" fill="#fff"/>
+<!-- moustache -->
+<path d="M7,25 Q10,21 16,22.5 Q22,21 25,25 Q20,24 16,24.5 Q12,24 7,25 Z" fill="#1e130d" shape-rendering="geometricPrecision"/>
+</svg>

@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/icon.svg" alt="maoline" width="160"></p>
+<p align="center"><img src=".github/logo.svg" alt="maoline" width="160"></p>
 
 <p align="center">
   <a href="https://github.com/pschmitt/maoline/actions/workflows/test.yaml"><img src="https://github.com/pschmitt/maoline/actions/workflows/test.yaml/badge.svg" alt="test"></a>
