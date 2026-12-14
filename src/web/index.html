@@ -194,6 +194,8 @@ const ICONS = {
 };
 const PROVIDERS = {openstack: "OpenStack", oci: "OCI", guest: "Guest"};
 
+const srcKind = (source) => (state.sources[source] || {}).kind || "";
+
 // A source's provider tag: icon and provider, then the source's own name
 // when it says more than the provider does.
 function provTag(source, withName = true) {
@@ -248,7 +250,7 @@ function eventRows(evs) {
     return `<tr class="ev ${e.acked ? "acked" : ""}" data-id="${esc(e.id)}">
       <td class="t" title="${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}</td>
       <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
-      <td class="hide-sm">${esc(e.source)}</td>
+      <td class="hide-sm"><span class="prov ${esc(srcKind(e.source))}">${ICONS[srcKind(e.source)] || ""}${esc(e.source)}</span></td>
       <td class="what"><code>${esc(e.kind)}</code>${e.expected ? '<span class="tag">expected</span>' : ""}<br>${esc(e.summary)}${detail}</td>
       <td>${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}</td></tr>`;
   }).join("");
