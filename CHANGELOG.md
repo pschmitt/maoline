@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Dashboard: "New maintenance window" is a dialog, also on host and source
+  pages (prefilled with the host and its source), and its source, resource
+  and kind fields autocomplete from the sources, resources and events.
 - Dashboard: a page per source (`#source=<name>`) with its status, resources
   and events; source names and provider tags link to it, and whole rows in
   the hosts and sources tables are clickable and keyboard accessible.

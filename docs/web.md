@@ -17,6 +17,12 @@ and a whole row in the hosts and sources tables is clickable: a click
 anywhere in it, or Enter on the focused row, opens the page, while links and
 buttons inside a row keep their own action.
 
+"New maintenance window" opens a form (on the overview, and on host and
+source pages, where it is prefilled with that host and its source). Source,
+resource and kind fields suggest what maoline knows: the configured sources,
+the watched resources by id and name, and the event kinds seen so far (with
+their `prefix.*` globs), so the lists follow your setup.
+
 The dashboard is a progressive web app: browsers offer to install it, and
 its service worker shows a short notice when the server cannot be reached
 (it caches nothing). Provider marks: OpenStack from

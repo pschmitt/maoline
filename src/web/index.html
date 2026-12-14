@@ -58,8 +58,12 @@ button, select, input { font: inherit; color: var(--fg); background: var(--card)
                         border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
 button { cursor: pointer; }
 button.primary { background: var(--red); border-color: var(--red); color: #fff; }
-form.mw { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-form.mw input { flex: 1 1 140px; }
+form.mw { display: flex; flex-direction: column; gap: 10px; }
+form.mw h3 { margin: 0; font-size: 16px; }
+form.mw p { margin: 0; font-size: 13px; }
+form.mw label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+form.mw input { color: var(--fg); font-size: 14px; }
+dialog:has(form.mw) { width: min(480px, calc(100vw - 32px)); }
 .muted { color: var(--muted); }
 .tag { font-size: 11px; border: 1px solid var(--line); border-radius: 10px; padding: 0 6px; margin-left: 4px; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; background: var(--card);
@@ -94,7 +98,6 @@ h2 { flex-wrap: wrap; }
   header { padding: 8px 12px; }
   th, td { padding: 6px 7px; }
   .tiles { grid-template-columns: repeat(2, 1fr); gap: 8px; }
-  form.mw input, form.mw button { flex: 1 1 100%; }
 }
 </style>
 </head>
@@ -108,6 +111,17 @@ h2 { flex-wrap: wrap; }
 </header>
 <div id="err"></div>
 <main>
+<dialog id="mw-dialog"><form id="mw-form" class="mw">
+  <h3>New maintenance window</h3>
+  <p class="muted">Matching events inside the window are marked and lowered to info. Leave a field empty to match everything.</p>
+  <label>For <input name="duration" placeholder="e.g. 2h, 30m, 1d" required autocomplete="off"></label>
+  <label>Source <input name="source" list="dl-sources" placeholder="any source" autocomplete="off"></label>
+  <label>Resource (id or name, globs allowed) <input name="resource" list="dl-resources" placeholder="any resource" autocomplete="off"></label>
+  <label>Event kinds (comma separated, globs allowed) <input name="kinds" id="mw-kinds" list="dl-kinds" placeholder="e.g. instance.*, guest.reboot" autocomplete="off"></label>
+  <label>Reason <input name="reason" placeholder="why"></label>
+  <div class="acts"><button type="button" id="mw-cancel">Cancel</button><button class="primary">Add window</button></div>
+</form></dialog>
+<datalist id="dl-sources"></datalist><datalist id="dl-resources"></datalist><datalist id="dl-kinds"></datalist>
 <dialog id="ask"><form method="dialog"><p id="ask-text"></p>
   <div class="acts"><button value="no">Cancel</button><button value="yes" class="primary" id="ask-ok">OK</button></div></form></dialog>
 <div id="host-view" hidden></div>
@@ -137,14 +151,8 @@ h2 { flex-wrap: wrap; }
   <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
   <tbody id="events"></tbody></table>
 
-  <h2>Maintenance windows</h2>
-  <form class="mw" id="mw-form">
-    <input name="duration" placeholder="for (e.g. 2h)" required>
-    <input name="kinds" placeholder="kinds (e.g. instance.*, guest.reboot)">
-    <input name="resource" placeholder="resource (optional)">
-    <input name="reason" placeholder="reason">
-    <button class="primary">Add window</button>
-  </form>
+  <h2>Maintenance windows <span class="sp"></span>
+    <button class="primary" data-newwindow>New maintenance window</button></h2>
   <table><thead><tr><th>Id</th><th>Until</th><th>Matches</th><th>Reason</th><th></th></tr></thead>
   <tbody id="windows"></tbody></table>
 </div>
@@ -309,7 +317,8 @@ function renderHost(source, id) {
     <div class="hosthead"><h2>${esc(r.name)}</h2>
       <span class="st ${goodState(r.state) ? "good" : "bad"}">${esc(r.state)}</span>
       ${provTag(source)} <span class="tag">${esc(r.kind || "server")}</span>
-      <span class="muted">checked ${ago(lastPoll)}</span></div>
+      <span class="muted">checked ${ago(lastPoll)}</span>
+      <button class="primary" data-newwindow data-source="${esc(source)}" data-resource="${esc(r.name)}">New maintenance window</button></div>
     <div class="tiles">
       <div class="tile"><div class="n sev critical">${evs.filter((e) => !e.acked && e.severity === "critical").length}</div><div class="l">open critical</div></div>
       <div class="tile"><div class="n sev warning">${evs.filter((e) => !e.acked && e.severity === "warning").length}</div><div class="l">open warnings</div></div>
@@ -347,7 +356,8 @@ function renderSource(name) {
     <div class="hosthead"><h2>${esc(name)}</h2>
       <span class="st ${s.ok ? "good" : "bad"}">${esc(status)}</span>
       ${provTag(name)}
-      <span class="muted">polled ${ago(s.last_poll)}</span></div>
+      <span class="muted">polled ${ago(s.last_poll)}</span>
+      <button class="primary" data-newwindow data-source="${esc(name)}">New maintenance window</button></div>
     <div class="tiles">
       <div class="tile"><div class="n sev critical">${evs.filter((e) => !e.acked && e.severity === "critical").length}</div><div class="l">open critical</div></div>
       <div class="tile"><div class="n sev warning">${evs.filter((e) => !e.acked && e.severity === "warning").length}</div><div class="l">open warnings</div></div>
@@ -393,7 +403,40 @@ function render() {
   }
 }
 
+// Suggestions for the maintenance window form, from what maoline knows:
+// the sources, the watched resources (ids and names) and the event kinds seen
+// so far, plus their `prefix.*` globs.
+function fillLists() {
+  const opt = (v, label) => `<option value="${esc(v)}"${label ? ` label="${esc(label)}"` : ""}></option>`;
+  $("dl-sources").innerHTML = Object.keys(state.sources).sort().map((n) => opt(n, srcKind(n))).join("");
+  const res = allResources().sort((a, b) => a.name.localeCompare(b.name));
+  $("dl-resources").innerHTML = res.map((r) => opt(r.name, `${r.source} ${r.kind || ""}`) + (r.id !== r.name ? opt(r.id, `${r.name} (${r.source})`) : "")).join("");
+  kindChoices = [...new Set(state.events.map((e) => e.kind))].sort();
+  const globs = new Set(kindChoices.map((k) => k.includes(".") ? k.slice(0, k.lastIndexOf(".")) + ".*" : "").filter(Boolean));
+  kindChoices = [...kindChoices, ...[...globs].sort()];
+  suggestKinds();
+}
+let kindChoices = [];
+// A datalist matches the whole field, so for a comma separated list offer
+// the typed prefix plus each kind.
+function suggestKinds() {
+  const typed = $("mw-kinds").value;
+  const cut = typed.lastIndexOf(",");
+  const head = cut < 0 ? "" : typed.slice(0, cut + 1) + " ";
+  $("dl-kinds").innerHTML = kindChoices.map((k) => `<option value="${esc(head + k)}"></option>`).join("");
+}
+
+function openWindowDialog(pre = {}) {
+  const f = $("mw-form");
+  f.reset();
+  for (const k of ["source", "resource", "kinds", "reason", "duration"]) if (pre[k]) f.elements[k].value = pre[k];
+  suggestKinds();
+  $("mw-dialog").showModal();
+  f.elements[pre.duration ? "reason" : "duration"].focus();
+}
+
 function renderPage() {
+  fillLists();
   for (const k of ["critical", "warning", "info"]) $("n-" + k).textContent = state.open[k];
   const src = Object.entries(state.sources);
   for (const [, s] of src) s.ok = !s.consecutive_failures && !!s.last_ok;
@@ -442,6 +485,7 @@ document.addEventListener("click", async (ev) => {
     if (b.dataset.ack) { await api("POST", "/api/ack", {ids: [b.dataset.ack]}); return load(); }
     if (b.dataset.unack) { await api("POST", "/api/unack", {ids: [b.dataset.unack]}); return load(); }
     if (b.dataset.rmwindow) { await api("DELETE", "/api/maintenance/" + encodeURIComponent(b.dataset.rmwindow)); return load(); }
+    if (b.dataset.newwindow !== undefined) { openWindowDialog({source: b.dataset.source, resource: b.dataset.resource}); return; }
     if (b.id === "ack-all") {
       const ids = [...document.querySelectorAll("button[data-ack]")].map((x) => x.dataset.ack);
       if (ids.length && await ask(`Acknowledge ${ids.length} event${ids.length === 1 ? "" : "s"}?`, "Acknowledge")) { await api("POST", "/api/ack", {ids}); load(); }
@@ -461,13 +505,15 @@ $("mw-form").addEventListener("submit", async (ev) => {
   const f = new FormData(ev.target);
   try {
     await api("POST", "/api/maintenance", {
-      duration: f.get("duration"), resource: f.get("resource") || null, reason: f.get("reason") || "",
+      duration: f.get("duration"), resource: f.get("resource") || null, source: f.get("source") || null, reason: f.get("reason") || "",
       kinds: String(f.get("kinds") || "").split(",").map((s) => s.trim()).filter(Boolean),
     });
-    ev.target.reset();
+    $("mw-dialog").close();
     load();
   } catch (e) { fail(e); }
 });
+$("mw-cancel").addEventListener("click", () => $("mw-dialog").close());
+$("mw-kinds").addEventListener("input", suggestKinds);
 window.addEventListener("hashchange", () => { if (state) { route(); window.scrollTo(0, 0); } });
 $("f-sev").addEventListener("change", render);
 $("f-open").addEventListener("change", render);
