@@ -55,11 +55,80 @@ pub struct Web {
     store: Store,
     token: Option<String>,
     oidc: Option<Oidc>,
+    push: Option<Push>,
+}
+
+/// What `POST /push/<source>/<token>` needs.
+struct Push {
+    cfg: crate::config::PushConfig,
+    token: String,
+    sources: std::collections::BTreeSet<String>,
+    wake: std::sync::Arc<crate::push::Wake>,
 }
 
 impl Web {
     pub fn new(store: Store, token: Option<String>, oidc: Option<Oidc>) -> Self {
-        Web { store, token, oidc }
+        Web {
+            store,
+            token,
+            oidc,
+            push: None,
+        }
+    }
+
+    /// Accept pushes for these sources and hand them to the watcher.
+    pub fn with_push(
+        mut self,
+        cfg: &crate::config::PushConfig,
+        sources: std::collections::BTreeSet<String>,
+        wake: std::sync::Arc<crate::push::Wake>,
+    ) -> Result<Self> {
+        let token = crate::config::read_secret(&cfg.token_file)?;
+        if token.len() < 16 {
+            anyhow::bail!("push.token_file: the token must have at least 16 characters");
+        }
+        self.push = Some(Push {
+            cfg: cfg.clone(),
+            token,
+            sources,
+            wake,
+        });
+        Ok(self)
+    }
+
+    /// `POST /push/<source>/<token>`: confirm a subscription or poll early.
+    fn push(&self, req: &mut Request, path: &str) -> Resp {
+        let not_found = || json_resp(404, &json!({"error": "not found"}));
+        let Some(p) = &self.push else {
+            return not_found();
+        };
+        let Some((source, token)) = path.strip_prefix("/push/").and_then(|r| r.split_once('/'))
+        else {
+            return not_found();
+        };
+        if !constant_time_eq(token.as_bytes(), p.token.as_bytes()) || !p.sources.contains(source) {
+            return not_found();
+        }
+        let mut body = String::new();
+        let _ = std::io::Read::read_to_string(
+            &mut std::io::Read::take(req.as_reader(), 256 * 1024),
+            &mut body,
+        );
+        let confirm_header = header(req, "X-OCI-NS-ConfirmationURL").map(str::to_string);
+        if let Some(url) = crate::push::confirmation_url(confirm_header.as_deref(), &body) {
+            return match crate::push::confirm(&p.cfg, &url) {
+                Ok(()) => {
+                    eprintln!("maoline: push: confirmed the subscription for {source}");
+                    json_resp(200, &json!({"ok": true, "confirmed": true}))
+                }
+                Err(e) => {
+                    eprintln!("maoline: push: {e:#}");
+                    json_resp(400, &json!({"error": "confirmation failed"}))
+                }
+            };
+        }
+        p.wake.request(source);
+        json_resp(202, &json!({"ok": true}))
     }
 
     /// Build the dashboard from the `[web]` configuration.
@@ -100,6 +169,7 @@ impl Web {
         let method = req.method().clone();
         let user = self.user(&req);
         let resp = match (&method, path) {
+            (Method::Post, p) if p.starts_with("/push/") => self.push(&mut req, p),
             (Method::Get, "/") => match (&user, &self.oidc) {
                 (None, Some(_)) => redirect("/auth/login"),
                 _ => text(200, "text/html; charset=utf-8", INDEX),
@@ -490,6 +560,55 @@ mod tests {
         );
         assert!(created.contains("201"), "{created}");
         assert_eq!(store.load_windows().unwrap().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn push_wakes_the_source() {
+        let dir = std::env::temp_dir().join(format!("maoline-push-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let token_file = dir.join("push-token");
+        std::fs::write(&token_file, "0123456789abcdef\n").unwrap();
+        let cfg = crate::config::PushConfig {
+            token_file,
+            min_interval_seconds: 30,
+            confirm_hosts: vec!["*.oraclecloud.com".into()],
+        };
+        let wake = std::sync::Arc::new(crate::push::Wake::default());
+        let web = Web::new(store, Some("s3cret".into()), None)
+            .with_push(
+                &cfg,
+                ["oci".to_string()].into(),
+                std::sync::Arc::clone(&wake),
+            )
+            .unwrap();
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        std::thread::spawn(move || web.serve_on(server));
+
+        let post = |path: &str, body: &str| {
+            request(
+                addr,
+                &format!(
+                    "POST {path} HTTP/1.0\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+        };
+        assert!(post("/push/oci/wrong-token-wrong!", "{}").contains("404"));
+        assert!(post("/push/other/0123456789abcdef", "{}").contains("404"));
+        let refused = post(
+            "/push/oci/0123456789abcdef",
+            r#"{"ConfirmationURL":"https://evil.example.com/x"}"#,
+        );
+        assert!(refused.contains("400"), "{refused}");
+        assert!(wake.wait(std::time::Duration::from_millis(1)).is_empty());
+        assert!(post("/push/oci/0123456789abcdef", r#"{"eventType":"x"}"#).contains("202"));
+        assert_eq!(
+            wake.wait(std::time::Duration::from_millis(100)),
+            ["oci".to_string()].into()
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -92,6 +92,7 @@ Run `maoline watch` as a service; [usage](docs/usage.md) has the details.
 | [Maintenance windows](docs/maintenance-windows.md) | Announcing maintenance, trusted users |
 | [Notifications](docs/notifications.md) | ntfy, webhooks and commands |
 | [Rules](docs/rules.md) | Matching events and acting on them |
+| [Push](docs/push.md) | Polling a source at once on an OCI notification |
 | [Nix](docs/nix.md) | Flake package, NixOS and Home Manager modules |
 | [Development](docs/development.md) | Building, testing, layout |
 | [Changelog](CHANGELOG.md) | Release notes |

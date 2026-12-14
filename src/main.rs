@@ -6,6 +6,7 @@ mod event;
 mod glyph;
 mod maintenance;
 mod notify;
+mod push;
 mod rules;
 mod sources;
 mod store;
@@ -256,15 +257,20 @@ fn run() -> Result<()> {
         Some(Cmd::Watch { once }) => {
             let cfg = load()?;
             let store = open_store(Some(&cfg))?;
+            let wake = std::sync::Arc::new(push::Wake::default());
             if !once && let Some(web_cfg) = cfg.web.clone() {
-                let (web, addr) = web::Web::from_config(store.clone(), &web_cfg)?;
+                let (mut web, addr) = web::Web::from_config(store.clone(), &web_cfg)?;
+                if let Some(p) = &cfg.push {
+                    let sources = cfg.source_names().map(str::to_string).collect();
+                    web = web.with_push(p, sources, std::sync::Arc::clone(&wake))?;
+                }
                 std::thread::spawn(move || {
                     if let Err(e) = web.serve(addr) {
                         eprintln!("maoline: dashboard: {e:#}");
                     }
                 });
             }
-            let mut w = watch::Watcher::new(cfg, store)?;
+            let mut w = watch::Watcher::new(cfg, store)?.with_wake(wake);
             if once {
                 let ev = w.poll_once()?;
                 print_events(&ev, &Default::default(), &Default::default(), false);

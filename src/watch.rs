@@ -1,6 +1,6 @@
 //! The watcher: poll every source, log and notify new events.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ use jiff::Timestamp;
 use crate::config::Config;
 use crate::event::{Event, Severity};
 use crate::notify;
+use crate::push::Wake;
 use crate::rules;
 use crate::sources::{Source, guest, oci::Oci, openstack::OpenStack, wasabi::Wasabi};
 use crate::store::{ShutdownMarker, SourceStatus, Store};
@@ -22,6 +23,8 @@ pub struct Watcher {
     /// Sources that could not even be set up (bad config file, key, ...).
     broken: Vec<(String, String)>,
     known: BTreeSet<String>,
+    /// Early poll requests from push notifications.
+    wake: Option<Arc<Wake>>,
 }
 
 impl Watcher {
@@ -56,11 +59,23 @@ impl Watcher {
             sources,
             broken,
             known,
+            wake: None,
         })
+    }
+
+    /// Poll a source early when a push asks for it (see `push`).
+    pub fn with_wake(mut self, wake: Arc<Wake>) -> Self {
+        self.wake = Some(wake);
+        self
     }
 
     /// Poll every source once. Returns the new events (after rules).
     pub fn poll_once(&mut self) -> Result<Vec<Event>> {
+        self.poll(None)
+    }
+
+    /// Poll the sources in `only` (all when `None`).
+    fn poll(&mut self, only: Option<&BTreeSet<String>>) -> Result<Vec<Event>> {
         let mut state = self.store.load_state()?;
         let mut status = self.store.load_status()?;
         let windows = self.store.load_windows()?;
@@ -71,11 +86,17 @@ impl Watcher {
         let mut outcomes: Vec<Outcome> = Vec::new();
         for src in &mut self.sources {
             let name = src.name().to_string();
+            if only.is_some_and(|o| !o.contains(&name)) {
+                continue;
+            }
             let prev = state.get(&name).cloned().unwrap_or(serde_json::Value::Null);
             let polled = src.poll(&prev).map_err(|e| format!("{e:#}"));
             outcomes.push((name, src.kind(), polled));
         }
         for (name, err) in &self.broken {
+            if only.is_some_and(|o| !o.contains(name)) {
+                continue;
+            }
             outcomes.push((name.clone(), "", Err(err.clone())));
         }
 
@@ -193,31 +214,66 @@ impl Watcher {
             self.cfg.interval,
             self.store.dir().display()
         );
+        let min_push = Duration::from_secs(
+            self.cfg
+                .push
+                .as_ref()
+                .map_or(30, |p| p.min_interval_seconds),
+        );
+        let mut last_push: BTreeMap<String, Instant> = BTreeMap::new();
+        let mut requested: BTreeSet<String> = BTreeSet::new();
         while !stop.load(Ordering::Relaxed) {
             let started = Instant::now();
-            match self.poll_once() {
-                Ok(events) => {
-                    for ev in &events {
-                        eprintln!(
-                            "maoline: [{}] {} {}: {}",
-                            ev.severity,
-                            ev.kind,
-                            ev.resource_label(),
-                            ev.summary
-                        );
-                    }
-                }
-                Err(e) => eprintln!("maoline: poll failed: {e:#}"),
-            }
+            self.poll_and_log(None);
             let wait = self.cfg.interval().saturating_sub(started.elapsed());
             let until = Instant::now() + wait;
             while Instant::now() < until && !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(250));
+                let slice = until
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(250));
+                match &self.wake {
+                    Some(w) => requested.extend(w.wait(slice)),
+                    None => std::thread::sleep(slice),
+                }
+                // Requests inside the minimum interval wait for its end.
+                let due: BTreeSet<String> = requested
+                    .iter()
+                    .filter(|s| last_push.get(*s).is_none_or(|t| t.elapsed() >= min_push))
+                    .cloned()
+                    .collect();
+                if !due.is_empty() {
+                    eprintln!(
+                        "maoline: push: polling {}",
+                        due.iter().cloned().collect::<Vec<_>>().join(", ")
+                    );
+                    for s in &due {
+                        requested.remove(s);
+                        last_push.insert(s.clone(), Instant::now());
+                    }
+                    self.poll_and_log(Some(&due));
+                }
             }
         }
         self.write_shutdown_marker();
         eprintln!("maoline: stopped");
         Ok(())
+    }
+
+    fn poll_and_log(&mut self, only: Option<&BTreeSet<String>>) {
+        match self.poll(only) {
+            Ok(events) => {
+                for ev in &events {
+                    eprintln!(
+                        "maoline: [{}] {} {}: {}",
+                        ev.severity,
+                        ev.kind,
+                        ev.resource_label(),
+                        ev.summary
+                    );
+                }
+            }
+            Err(e) => eprintln!("maoline: poll failed: {e:#}"),
+        }
     }
 
     /// A marker for the running boot was written by an earlier stop of the

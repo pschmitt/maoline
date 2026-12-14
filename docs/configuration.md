@@ -112,6 +112,11 @@ by which [rules](rules.md) address it.
 | `webhook` | `url`, `headers` (table), `token_file` (sent as a bearer token) |
 | `command` | `command` (argv list) |
 
+## `[push]`
+
+See [push](push.md): `token_file`, `min_interval_seconds` (30),
+`confirm_hosts` (`["*.oraclecloud.com"]`). Needs `[web]`.
+
 ## `[[rule]]`
 
 See [rules](rules.md): `name`, the conditions `kinds`, `sources`,

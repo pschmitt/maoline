@@ -46,6 +46,31 @@ pub struct Config {
     pub rule: Vec<RuleConfig>,
     #[serde(default)]
     pub web: Option<WebConfig>,
+    /// Early polls on a provider's notification. See `docs/push.md`.
+    #[serde(default)]
+    pub push: Option<PushConfig>,
+}
+
+/// `POST /push/<source>/<token>` on the dashboard polls that source at once.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushConfig {
+    /// File with the token that must be the last path segment.
+    pub token_file: PathBuf,
+    /// At most one early poll per source in this many seconds.
+    #[serde(default = "default_push_interval")]
+    pub min_interval_seconds: u64,
+    /// Hosts (globs) whose subscription confirmation URLs maoline visits.
+    #[serde(default = "default_confirm_hosts")]
+    pub confirm_hosts: Vec<String>,
+}
+
+fn default_push_interval() -> u64 {
+    30
+}
+
+fn default_confirm_hosts() -> Vec<String> {
+    vec!["*.oraclecloud.com".into()]
 }
 
 /// A rule: which events it matches and what it does with them.
@@ -505,15 +530,18 @@ impl Config {
         Ok(cfg)
     }
 
+    /// The names of the configured cloud sources.
+    pub fn source_names(&self) -> impl Iterator<Item = &str> {
+        self.openstack
+            .iter()
+            .map(|o| o.name.as_str())
+            .chain(self.oci.iter().map(|o| o.name.as_str()))
+            .chain(self.wasabi.iter().map(|o| o.name.as_str()))
+    }
+
     fn validate(&self) -> Result<()> {
         let mut names = std::collections::BTreeSet::new();
-        for n in self
-            .openstack
-            .iter()
-            .map(|o| &o.name)
-            .chain(self.oci.iter().map(|o| &o.name))
-            .chain(self.wasabi.iter().map(|o| &o.name))
-        {
+        for n in self.source_names() {
             if n == "guest" || n == "maoline" {
                 bail!("source name {n:?} is reserved");
             }
@@ -559,6 +587,9 @@ impl Config {
             {
                 bail!("notifier name {name:?} is used twice");
             }
+        }
+        if self.push.is_some() && self.web.is_none() {
+            bail!("[push] needs [web]: pushes arrive on the dashboard's listener");
         }
         let mut rules = std::collections::BTreeSet::new();
         for r in &self.rule {
