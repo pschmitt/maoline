@@ -5,6 +5,7 @@
   # crane's library for this nixpkgs (`crane.mkLib pkgs`).
   craneLib,
   installShellFiles,
+  cacert,
 }:
 let
   cargoToml = lib.importTOML ../Cargo.toml;
@@ -51,6 +52,8 @@ let
       ../Cargo.lock
       ../src
       ../examples/config.toml
+      # The dashboard serves the logo (include_str!).
+      ../.github/logo.svg
     ];
   };
 in
@@ -61,6 +64,11 @@ craneLib.buildPackage (
     nativeBuildInputs = [ installShellFiles ];
     # The unit tests run here, reusing the built dependencies.
     doCheck = true;
+    # The OIDC tests build HTTP clients, which want a CA bundle; the sandbox
+    # has none.
+    preCheck = ''
+      export SSL_CERT_FILE=${cacert}/etc/ssl/certs/ca-bundle.crt
+    '';
 
     postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
       installShellCompletion --cmd maoline \

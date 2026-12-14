@@ -8,6 +8,7 @@ mod sources;
 mod store;
 mod tui;
 mod watch;
+mod web;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -49,6 +50,12 @@ enum Cmd {
         /// Poll once and exit
         #[arg(long)]
         once: bool,
+    },
+    /// Serve the web dashboard (also served by `watch` when [web] is set)
+    Web {
+        /// Address to listen on (default: web.listen, else 127.0.0.1:8080)
+        #[arg(short, long)]
+        listen: Option<String>,
     },
     /// Poll every source once and print the new events
     Check,
@@ -188,6 +195,14 @@ fn run() -> Result<()> {
         Some(Cmd::Watch { once }) => {
             let cfg = load()?;
             let store = open_store(Some(&cfg))?;
+            if !once && let Some(web_cfg) = cfg.web.clone() {
+                let (web, addr) = web::Web::from_config(store.clone(), &web_cfg)?;
+                std::thread::spawn(move || {
+                    if let Err(e) = web.serve(addr) {
+                        eprintln!("maoline: dashboard: {e:#}");
+                    }
+                });
+            }
             let mut w = watch::Watcher::new(cfg, store)?;
             if once {
                 let ev = w.poll_once()?;
@@ -334,6 +349,22 @@ fn run() -> Result<()> {
         Some(Cmd::Status { json }) => {
             let cfg = load_optional()?;
             print_status(&open_store(cfg.as_ref())?, json)
+        }
+        Some(Cmd::Web { listen }) => {
+            let cfg = load_optional()?;
+            let store = open_store(cfg.as_ref())?;
+            let mut web_cfg = cfg
+                .and_then(|c| c.web)
+                .unwrap_or_else(|| config::WebConfig {
+                    listen: "127.0.0.1:8080".into(),
+                    token_file: None,
+                    oidc: None,
+                });
+            if let Some(l) = listen {
+                web_cfg.listen = l;
+            }
+            let (web, addr) = web::Web::from_config(store, &web_cfg)?;
+            web.serve(addr)
         }
         Some(Cmd::Tui) => {
             let cfg = load_optional()?;

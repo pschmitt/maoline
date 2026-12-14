@@ -42,6 +42,9 @@ It cannot prove that a determined provider did nothing; see the
   minimum severity. See [notifications](docs/notifications.md).
 - **CLI and TUI**: list, inspect and acknowledge events; the TUI shows
   events, watched resources and expectations. See [usage](docs/usage.md).
+- **Web dashboard**: the same, in a browser, with OpenID Connect sign-in
+  (PKCE, verified ID tokens, group checks) or a bearer token. See
+  [web dashboard](docs/web.md).
 - **Nix**: a sandboxed NixOS service, or a Home Manager user service that
   uses your own cloud credentials. See [Nix](docs/nix.md).
 
@@ -73,6 +76,7 @@ Run `maoline watch` as a service; [usage](docs/usage.md) has the details.
 | --- | --- |
 | [Threat model](docs/threat-model.md) | What maoline can and cannot detect |
 | [Usage](docs/usage.md) | CLI commands, the TUI, running the watcher |
+| [Web dashboard](docs/web.md) | the dashboard, OpenID Connect sign-in, its API |
 | [Configuration](docs/configuration.md) | Every configuration key |
 | [OpenStack](docs/openstack.md) | Credentials, what is watched, microversions |
 | [OCI](docs/oci.md) | API keys, IAM policy, compartments, audit noise |

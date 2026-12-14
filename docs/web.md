@@ -1,0 +1,103 @@
+# Web dashboard
+
+The dashboard shows the sources, the events and the expectations, like the
+TUI, and lets you acknowledge events and add or remove expectations. It reads
+and writes the same state directory as the watcher.
+
+## Running it
+
+With a `[web]` section, `maoline watch` serves the dashboard next to the
+watcher. `maoline web` serves it alone, for example on another machine that
+shares the state directory:
+
+```toml
+[web]
+listen = "127.0.0.1:8080"
+```
+
+```sh
+maoline web                       # uses [web], else 127.0.0.1:8080
+maoline web --listen 127.0.0.1:9000
+```
+
+Put it behind a reverse proxy that terminates TLS (nginx, Caddy). It speaks
+plain HTTP and keeps no state of its own beyond the sign-in sessions.
+
+## Access
+
+| Setting | Who gets in |
+|---|---|
+| none | anyone who can reach it: only allowed on a loopback address |
+| `token_file` | requests with `Authorization: Bearer <token>` (scripts, monitoring) |
+| `[web.oidc]` | people who sign in with your OpenID Connect provider |
+
+`token_file` and `[web.oidc]` can be combined. With OIDC, opening the page
+without a session sends the browser to the provider.
+
+## OpenID Connect
+
+```toml
+[web.oidc]
+issuer = "https://idm.example.com/oauth2/openid/maoline"
+client_id = "maoline"
+client_secret_file = "/run/secrets/maoline-oidc-secret"   # omit for a public client
+redirect_url = "https://maoline.example.com/auth/callback"
+allowed_groups = ["maoline-users"]   # optional
+allowed_users = []                   # optional: preferred_username, email or sub
+session_hours = 12
+```
+
+Register `redirect_url` as the client's redirect URI at the provider. The
+sign-in is the authorization code flow with:
+
+- PKCE (`S256`) on every request, also for confidential clients;
+- a random `state`, kept on the server and bound to the browser by a
+  short-lived `HttpOnly` cookie, used once;
+- a `nonce` that must come back in the ID token;
+- the ID token's signature checked against the provider's JWKS (`ES256` or
+  `RS256`; `none` and HMAC are refused), and its issuer, audience (`azp`
+  when there are several), expiry and issue time.
+
+Groups come from the token's `groups` claim; maoline asks for the `groups`
+scope when `allowed_groups` is set and `scopes` names neither `groups` nor
+`groups_name`. A group matches by name or as `name@domain`, which covers
+Kanidm's SPNs.
+
+Sessions are random 256-bit cookies (`HttpOnly`, `SameSite=Lax`, `Secure`
+when `redirect_url` is https), kept in memory: restarting maoline signs
+everyone out. Signing out ends the session in maoline, not at the provider.
+
+### Kanidm
+
+```sh
+kanidm system oauth2 create maoline "maoline" https://maoline.example.com
+kanidm system oauth2 add-redirect-url maoline https://maoline.example.com/auth/callback
+kanidm group create maoline-users
+kanidm group add-members maoline-users alice
+kanidm system oauth2 update-scope-map maoline maoline-users openid profile email groups
+kanidm system oauth2 show-basic-secret maoline > /run/secrets/maoline-oidc-secret
+```
+
+The issuer is `https://<kanidm>/oauth2/openid/maoline`. Kanidm signs ID
+tokens with ES256 by default, which maoline verifies.
+
+## Writes and CSRF
+
+Every write (`POST`, `DELETE`) needs the `X-Maoline: 1` header. Browsers only
+send a custom header cross-origin after a CORS preflight, which maoline never
+approves, so another site cannot act through a signed-in browser. The page
+sets a strict Content Security Policy and refuses to be framed.
+
+## API
+
+| Request | Does |
+|---|---|
+| `GET /api/state?limit=500` | counts, sources, expectations, the newest events |
+| `POST /api/ack` `{"ids": [...]}` | acknowledge events |
+| `POST /api/unack` `{"ids": [...]}` | reopen events |
+| `POST /api/expectations` `{"duration": "2h", "kinds": [...], "resource": ..., "source": ..., "reason": ...}` | add an expectation |
+| `DELETE /api/expectations/<id>` | remove one |
+
+```sh
+curl -s -H "Authorization: Bearer $(cat token)" https://maoline.example.com/api/state | jq .open
+```

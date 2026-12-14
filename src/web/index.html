@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>maoline</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root {
+  --bg: #f6f3ee; --fg: #1e1a17; --muted: #6d655d; --line: #ddd5cb; --card: #fffdf9;
+  --red: #c4161c; --crit: #c4161c; --warn: #b86e00; --info: #49627a; --ok: #2f7a3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #15120f; --fg: #eee6dc; --muted: #a0968b; --line: #332c26; --card: #1d1915;
+          --crit: #ff5a52; --warn: #f0a63a; --info: #8eb1d0; --ok: #6cc47d; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+       font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 12px; padding: 10px 20px;
+         background: var(--red); color: #fff; }
+header img { width: 32px; height: 32px; }
+header h1 { font-size: 18px; margin: 0; letter-spacing: .02em; }
+header .sp { flex: 1; }
+header button { background: transparent; color: #fff; border: 1px solid #ffffff88; }
+main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 40px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.tile { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+.tile .n { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.tile .l { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+h2 { font-size: 15px; margin: 24px 0 8px; display: flex; align-items: center; gap: 10px; }
+h2 .sp { flex: 1; }
+table { width: 100%; border-collapse: collapse; background: var(--card);
+        border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: 0; }
+tr.acked td { opacity: .55; }
+tr.ev { cursor: pointer; }
+tr.ev:hover td { background: color-mix(in srgb, var(--line) 35%, transparent); }
+td.t { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
+.sev { font-weight: 650; font-size: 12px; text-transform: uppercase; }
+.sev.critical { color: var(--crit); } .sev.warning { color: var(--warn); } .sev.info { color: var(--info); }
+.ok { color: var(--ok); } .bad { color: var(--crit); }
+code { font: 12px ui-monospace, monospace; }
+pre { margin: 6px 0 0; font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; word-break: break-all; }
+button, select, input { font: inherit; color: var(--fg); background: var(--card);
+                        border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+button { cursor: pointer; }
+button.primary { background: var(--red); border-color: var(--red); color: #fff; }
+form.exp { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+form.exp input { flex: 1 1 140px; }
+.muted { color: var(--muted); }
+.tag { font-size: 11px; border: 1px solid var(--line); border-radius: 10px; padding: 0 6px; margin-left: 4px; }
+#err { display: none; background: var(--crit); color: #fff; padding: 8px 20px; }
+@media (max-width: 700px) { .hide-sm { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <img src="/logo.svg" alt="">
+  <h1>maoline</h1>
+  <span class="sp"></span>
+  <span id="who"></span>
+  <button id="logout" hidden>Sign out</button>
+</header>
+<div id="err"></div>
+<main>
+  <div class="tiles">
+    <div class="tile"><div class="n sev critical" id="n-critical">-</div><div class="l">open critical</div></div>
+    <div class="tile"><div class="n sev warning" id="n-warning">-</div><div class="l">open warnings</div></div>
+    <div class="tile"><div class="n sev info" id="n-info">-</div><div class="l">open info</div></div>
+    <div class="tile"><div class="n" id="n-sources">-</div><div class="l">sources ok</div></div>
+  </div>
+
+  <h2>Sources</h2>
+  <table><thead><tr><th>Source</th><th>State</th><th class="hide-sm">Last poll</th><th>Summary</th></tr></thead>
+  <tbody id="sources"></tbody></table>
+
+  <h2>Events <span class="sp"></span>
+    <select id="f-sev"><option value="">all severities</option><option>critical</option><option>warning</option><option>info</option></select>
+    <label class="muted"><input type="checkbox" id="f-open" checked> open only</label>
+    <button id="ack-all">Acknowledge shown</button>
+  </h2>
+  <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
+  <tbody id="events"></tbody></table>
+
+  <h2>Expectations</h2>
+  <form class="exp" id="exp-form">
+    <input name="duration" placeholder="for (e.g. 2h)" required>
+    <input name="kinds" placeholder="kinds (e.g. instance.*, guest.reboot)">
+    <input name="resource" placeholder="resource (optional)">
+    <input name="reason" placeholder="reason">
+    <button class="primary">Expect</button>
+  </form>
+  <table><thead><tr><th>Id</th><th>Until</th><th>Matches</th><th>Reason</th><th></th></tr></thead>
+  <tbody id="exps"></tbody></table>
+  <p class="muted" id="foot"></p>
+</main>
+<script>
+"use strict";
+let state = null;
+const open = new Set();
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ago = (t) => {
+  if (!t) return "never";
+  const s = Math.round((Date.now() - Date.parse(t)) / 1000);
+  if (s < 90) return s + "s ago";
+  if (s < 5400) return Math.round(s / 60) + "m ago";
+  if (s < 129600) return Math.round(s / 3600) + "h ago";
+  return Math.round(s / 86400) + "d ago";
+};
+const when = (t) => new Date(t).toLocaleString();
+
+async function api(method, path, body) {
+  const r = await fetch(path, {
+    method, credentials: "same-origin",
+    headers: method === "GET" ? {} : {"X-Maoline": "1", "Content-Type": "application/json"},
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (r.status === 401) {
+    const j = await r.json().catch(() => ({}));
+    if (j.login) { location.href = "/auth/login?return=" + encodeURIComponent(location.pathname); }
+    throw new Error("not signed in");
+  }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+function fail(e) { $("err").textContent = e.message || String(e); $("err").style.display = "block"; }
+
+async function load() {
+  try {
+    state = await api("GET", "/api/state?limit=500");
+    $("err").style.display = "none";
+    render();
+  } catch (e) { fail(e); }
+}
+
+function render() {
+  for (const k of ["critical", "warning", "info"]) $("n-" + k).textContent = state.open[k];
+  const src = Object.entries(state.sources);
+  for (const [, s] of src) s.ok = !s.consecutive_failures && !!s.last_ok;
+  $("n-sources").textContent = src.filter(([, s]) => s.ok).length + "/" + src.length;
+  $("who").textContent = state.user === "anonymous" ? "" : state.user;
+  $("logout").hidden = !state.oidc;
+  $("sources").innerHTML = src.map(([name, s]) =>
+    `<tr><td><b>${esc(name)}</b></td>
+     <td class="${s.ok ? "ok" : "bad"}">${s.ok ? "ok" : s.last_ok === undefined && !s.consecutive_failures ? "starting" : "failing" + (s.consecutive_failures ? " (" + s.consecutive_failures + "x)" : "")}</td>
+     <td class="t hide-sm" title="${esc(s.last_poll)}">${ago(s.last_poll)}</td>
+     <td>${esc(s.ok ? s.summary : s.last_error)}</td></tr>`).join("") ||
+    `<tr><td colspan="4" class="muted">No source has run yet.</td></tr>`;
+  const sev = $("f-sev").value, onlyOpen = $("f-open").checked;
+  const evs = state.events.filter((e) => (!sev || e.severity === sev) && (!onlyOpen || !e.acked));
+  $("events").innerHTML = evs.map((e) => {
+    const detail = open.has(e.id) ? `<pre>${esc(JSON.stringify({
+      id: e.id, kind: e.kind, resource: e.resource_id, name: e.resource_name, actor: e.actor,
+      occurred_at: e.occurred_at, observed_at: e.observed_at, expected: e.expected, details: e.details}, null, 2))}</pre>` : "";
+    return `<tr class="ev ${e.acked ? "acked" : ""}" data-id="${esc(e.id)}">
+      <td class="t" title="${esc(e.observed_at)}">${ago(e.observed_at)}</td>
+      <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
+      <td class="hide-sm">${esc(e.source)}</td>
+      <td><code>${esc(e.kind)}</code>${e.expected ? '<span class="tag">expected</span>' : ""}<br>${esc(e.summary)}${detail}</td>
+      <td>${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}</td></tr>`;
+  }).join("") || `<tr><td colspan="5" class="muted">Nothing to see. Suspiciously quiet.</td></tr>`;
+  $("exps").innerHTML = state.expectations.map((x) =>
+    `<tr><td><code>${esc(x.id)}</code></td><td class="t" title="${esc(x.until)}">${when(x.until)}</td>
+     <td>${esc([x.source, x.resource, (x.kinds || []).join(", ")].filter(Boolean).join(" / ") || "everything")}</td>
+     <td>${esc(x.reason)}</td><td><button data-unexpect="${esc(x.id)}">Remove</button></td></tr>`).join("") ||
+    `<tr><td colspan="5" class="muted">Nothing expected: every event counts.</td></tr>`;
+  $("foot").textContent = `maoline ${state.version} · ${state.total_events} events kept · updated ${new Date().toLocaleTimeString()}`;
+}
+
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button, tr.ev");
+  if (!b) return;
+  try {
+    if (b.dataset.ack) { await api("POST", "/api/ack", {ids: [b.dataset.ack]}); return load(); }
+    if (b.dataset.unack) { await api("POST", "/api/unack", {ids: [b.dataset.unack]}); return load(); }
+    if (b.dataset.unexpect) { await api("DELETE", "/api/expectations/" + encodeURIComponent(b.dataset.unexpect)); return load(); }
+    if (b.id === "ack-all") {
+      const ids = [...document.querySelectorAll("button[data-ack]")].map((x) => x.dataset.ack);
+      if (ids.length && confirm(`Acknowledge ${ids.length} events?`)) { await api("POST", "/api/ack", {ids}); load(); }
+      return;
+    }
+    if (b.id === "logout") { await api("POST", "/auth/logout"); location.href = "/"; return; }
+    if (b.classList.contains("ev")) {
+      const id = b.dataset.id;
+      open.has(id) ? open.delete(id) : open.add(id);
+      render();
+    }
+  } catch (e) { fail(e); }
+});
+
+$("exp-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try {
+    await api("POST", "/api/expectations", {
+      duration: f.get("duration"), resource: f.get("resource") || null, reason: f.get("reason") || "",
+      kinds: String(f.get("kinds") || "").split(",").map((s) => s.trim()).filter(Boolean),
+    });
+    ev.target.reset();
+    load();
+  } catch (e) { fail(e); }
+});
+$("f-sev").addEventListener("change", render);
+$("f-open").addEventListener("change", render);
+load();
+setInterval(load, 15000);
+</script>
+</body>
+</html>

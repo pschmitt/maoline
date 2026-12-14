@@ -41,3 +41,16 @@ min_severity = "warning"
 type = "command"
 command = ["/usr/local/bin/maoline-alert"]
 min_severity = "critical"
+
+# The web dashboard, served by `maoline watch` (or `maoline web`). Without
+# oidc or token_file it may only listen on a loopback address.
+# [web]
+# listen = "127.0.0.1:8080"
+# token_file = "/run/secrets/maoline-web-token"   # Authorization: Bearer ...
+#
+# [web.oidc]
+# issuer = "https://idm.example.com/oauth2/openid/maoline"
+# client_id = "maoline"
+# client_secret_file = "/run/secrets/maoline-oidc-secret"
+# redirect_url = "https://maoline.example.com/auth/callback"
+# allowed_groups = ["maoline-users"]

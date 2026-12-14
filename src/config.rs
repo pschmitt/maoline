@@ -39,6 +39,60 @@ pub struct Config {
     pub guest: Option<GuestConfig>,
     #[serde(default)]
     pub notify: Vec<NotifyConfig>,
+    #[serde(default)]
+    pub web: Option<WebConfig>,
+}
+
+/// The web dashboard (`maoline web`, or inside `maoline watch`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebConfig {
+    /// Address to listen on; also serve it from `maoline watch` when set.
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    /// File with a bearer token for the API (scripts, or access without
+    /// OIDC).
+    #[serde(default)]
+    pub token_file: Option<PathBuf>,
+    #[serde(default)]
+    pub oidc: Option<OidcConfig>,
+}
+
+fn default_listen() -> String {
+    "127.0.0.1:8080".into()
+}
+
+/// Sign-in with OpenID Connect (authorization code flow with PKCE).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcConfig {
+    /// Issuer URL; `/.well-known/openid-configuration` is appended.
+    pub issuer: String,
+    pub client_id: String,
+    /// Omit for a public client.
+    #[serde(default)]
+    pub client_secret_file: Option<PathBuf>,
+    /// The dashboard's callback as the browser sees it, ending in
+    /// `/auth/callback`.
+    pub redirect_url: String,
+    #[serde(default = "default_scopes")]
+    pub scopes: Vec<String>,
+    /// Only members of these groups (from the `groups` claim; `name` also
+    /// matches `name@domain`). Empty: anyone the provider lets through.
+    #[serde(default)]
+    pub allowed_groups: Vec<String>,
+    /// Only these users (`preferred_username`, `email` or `sub`).
+    #[serde(default)]
+    pub allowed_users: Vec<String>,
+    #[serde(default = "default_session_hours")]
+    pub session_hours: u64,
+}
+
+fn default_scopes() -> Vec<String> {
+    ["openid", "profile", "email"].map(String::from).to_vec()
+}
+fn default_session_hours() -> u64 {
+    12
 }
 
 fn default_interval() -> u64 {
@@ -278,6 +332,19 @@ impl Config {
         if self.interval < 30 {
             bail!("interval must be at least 30 seconds");
         }
+        if let Some(w) = &self.web {
+            w.listen
+                .parse::<std::net::SocketAddr>()
+                .map_err(|e| anyhow::anyhow!("web.listen {:?}: {e}", w.listen))?;
+            if let Some(o) = &w.oidc {
+                if !o.redirect_url.ends_with("/auth/callback") {
+                    bail!("web.oidc.redirect_url must end in /auth/callback");
+                }
+                if !o.scopes.iter().any(|s| s == "openid") {
+                    bail!("web.oidc.scopes must include openid");
+                }
+            }
+        }
         for n in &self.notify {
             if let NotifyConfig::Command { command, .. } = n
                 && command.is_empty()
@@ -384,6 +451,15 @@ mod tests {
         let dup = "[[openstack]]\nname='a'\n[[oci]]\nname='a'\n";
         assert!(Config::parse(dup).is_err());
         assert!(Config::parse("[[oci]]\nname='guest'\n").is_err());
+    }
+
+    #[test]
+    fn web_config() {
+        let ok = "[web]\nlisten = '127.0.0.1:9000'\n[web.oidc]\nissuer = 'https://id.example.com/oauth2/openid/maoline'\nclient_id = 'maoline'\nredirect_url = 'https://maoline.example.com/auth/callback'\n";
+        let cfg = Config::parse(ok).unwrap();
+        assert_eq!(cfg.web.unwrap().oidc.unwrap().scopes.len(), 3);
+        assert!(Config::parse("[web]\nlisten = 'nope'\n").is_err());
+        assert!(Config::parse(&ok.replace("/auth/callback", "/cb")).is_err());
     }
 
     #[test]
