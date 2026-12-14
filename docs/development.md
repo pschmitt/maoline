@@ -22,6 +22,7 @@ nix flake check
 | `src/notify.rs` | ntfy, webhooks, commands |
 | `src/sources/openstack/` | Keystone, Nova, Cinder |
 | `src/sources/oci/` | OCI config, request signing, Compute, Audit |
+| `src/sources/wasabi/` | Wasabi credentials, SigV4 signing, S3 and IAM, XML |
 | `src/sources/guest.rs` | Checks inside the VM |
 | `src/tui.rs` | The TUI (ratatui) |
 | `nix/` | Package, NixOS module, module check |

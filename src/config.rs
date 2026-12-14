@@ -36,6 +36,8 @@ pub struct Config {
     #[serde(default)]
     pub oci: Vec<OciConfig>,
     #[serde(default)]
+    pub wasabi: Vec<WasabiConfig>,
+    #[serde(default)]
     pub guest: Option<GuestConfig>,
     #[serde(default)]
     pub notify: Vec<NotifyConfig>,
@@ -209,6 +211,60 @@ fn default_audit_overlap() -> u64 {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct WasabiConfig {
+    pub name: String,
+    /// The account's home region, used to list buckets.
+    #[serde(default = "default_wasabi_region")]
+    pub region: String,
+    /// An access key given directly; goes with `secret_access_key_file`.
+    #[serde(default)]
+    pub access_key_id: Option<String>,
+    #[serde(default)]
+    pub secret_access_key_file: Option<PathBuf>,
+    /// Otherwise an AWS shared credentials file; default
+    /// `~/.aws/credentials`.
+    #[serde(default)]
+    pub credentials_file: Option<PathBuf>,
+    #[serde(default = "default_wasabi_profile")]
+    pub profile: String,
+    /// Only these buckets (glob patterns). Empty: every bucket.
+    #[serde(default)]
+    pub buckets: Vec<String>,
+    /// Count each bucket's objects and bytes to notice mass deletion.
+    #[serde(default = "yes")]
+    pub usage: bool,
+    /// Minutes between two counts of the same bucket.
+    #[serde(default = "default_usage_interval")]
+    pub usage_interval_minutes: u64,
+    /// Buckets with more objects are not counted.
+    #[serde(default = "default_max_objects")]
+    pub max_objects: u64,
+    /// Report a bucket that shrank by more than this many percent.
+    #[serde(default = "default_shrink_percent")]
+    pub shrink_percent: f64,
+    /// Watch IAM users, their access keys, groups and policies.
+    #[serde(default = "yes")]
+    pub iam: bool,
+}
+
+fn default_wasabi_region() -> String {
+    "us-east-1".into()
+}
+fn default_wasabi_profile() -> String {
+    "wasabi".into()
+}
+fn default_usage_interval() -> u64 {
+    60
+}
+fn default_max_objects() -> u64 {
+    1_000_000
+}
+fn default_shrink_percent() -> f64 {
+    20.0
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GuestConfig {
     #[serde(default = "yes")]
     pub enable: bool,
@@ -321,6 +377,7 @@ impl Config {
             .iter()
             .map(|o| &o.name)
             .chain(self.oci.iter().map(|o| &o.name))
+            .chain(self.wasabi.iter().map(|o| &o.name))
         {
             if n == "guest" || n == "maoline" {
                 bail!("source name {n:?} is reserved");
@@ -331,6 +388,14 @@ impl Config {
         }
         if self.interval < 30 {
             bail!("interval must be at least 30 seconds");
+        }
+        for w in &self.wasabi {
+            if !(0.0..100.0).contains(&w.shrink_percent) {
+                bail!(
+                    "wasabi {:?}: shrink_percent must be between 0 and 100",
+                    w.name
+                );
+            }
         }
         if let Some(w) = &self.web {
             w.listen

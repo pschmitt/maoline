@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::event::{Event, Severity};
 use crate::notify;
 use crate::rules;
-use crate::sources::{Source, guest, oci::Oci, openstack::OpenStack};
+use crate::sources::{Source, guest, oci::Oci, openstack::OpenStack, wasabi::Wasabi};
 use crate::store::{ShutdownMarker, SourceStatus, Store};
 
 pub struct Watcher {
@@ -38,6 +38,12 @@ impl Watcher {
             match Oci::new(o.clone()) {
                 Ok(s) => sources.push(Box::new(s)),
                 Err(e) => broken.push((o.name.clone(), format!("{e:#}"))),
+            }
+        }
+        for w in &cfg.wasabi {
+            match Wasabi::new(w.clone()) {
+                Ok(s) => sources.push(Box::new(s)),
+                Err(e) => broken.push((w.name.clone(), format!("{e:#}"))),
             }
         }
         if let Some(g) = cfg.guest.clone().filter(|g| g.enable) {

@@ -31,6 +31,9 @@ It cannot prove that a determined provider did nothing; see the
   not watch; OCI backups, image exports and volume clones in the audit log.
 - **OCI audit log**: write events in your compartments by principals you
   did not trust, plus instance maintenance events. See [OCI](docs/oci.md).
+- **Wasabi buckets**: buckets that vanish, go public, lose versioning or
+  object lock, or shrink (a wiped backup), and new IAM users and access
+  keys. See [Wasabi](docs/wasabi.md).
 - **Guest checks**: from inside the VM, hard resets, a disk booted in
   another VM (a clone or restored snapshot), different hardware after a
   reboot, and wall clock jumps of a paused or migrated VM. See

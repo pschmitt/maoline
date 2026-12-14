@@ -430,10 +430,11 @@ fn run() -> Result<()> {
             ConfigCmd::Check => {
                 let cfg = load()?;
                 println!(
-                    "{}: ok ({} OpenStack, {} OCI, guest {}, {} notifiers)",
+                    "{}: ok ({} OpenStack, {} OCI, {} Wasabi, guest {}, {} notifiers)",
                     config_path.display(),
                     cfg.openstack.len(),
                     cfg.oci.len(),
+                    cfg.wasabi.len(),
                     if cfg.guest_enabled() { "on" } else { "off" },
                     cfg.notify.len()
                 );

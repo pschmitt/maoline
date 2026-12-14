@@ -14,6 +14,7 @@ use crate::store::ResourceRow;
 pub mod guest;
 pub mod oci;
 pub mod openstack;
+pub mod wasabi;
 
 /// What one poll produced.
 #[derive(Debug, Default)]
@@ -28,7 +29,7 @@ pub struct Poll {
 
 pub trait Source {
     fn name(&self) -> &str;
-    /// The provider: `openstack`, `oci` or `guest`.
+    /// The provider: `openstack`, `oci`, `wasabi` or `guest`.
     fn kind(&self) -> &'static str;
     /// Poll once. `state` is what the previous poll returned (`Null` on the
     /// first poll).

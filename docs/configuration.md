@@ -6,7 +6,8 @@ check` validates a file. Unknown keys are errors, so typos do not go
 unnoticed.
 
 Secrets never go into the file itself: keys ending in `_file`, the
-`clouds_yaml` path and the OCI `config_file` point at files that hold them.
+`clouds_yaml` path, the OCI `config_file` and the Wasabi `credentials_file`
+point at files that hold them.
 
 ## Top level
 
@@ -58,6 +59,25 @@ One table per tenancy and region. See [OCI](oci.md).
 | `ignore_event_types` | `[]` | Audit event types (globs) to drop |
 | `include_reads` | `false` | Also report GET and HEAD calls |
 | `audit_overlap_minutes` | `30` | Minutes re-read on every poll, for late audit events |
+
+## `[[wasabi]]`
+
+One table per Wasabi account. See [Wasabi](wasabi.md).
+
+| Key | Default | |
+| --- | --- | --- |
+| `name` | required | Source name |
+| `region` | `"us-east-1"` | The account's home region, where buckets are listed |
+| `credentials_file` | `~/.aws/credentials` | AWS shared credentials file |
+| `profile` | `"wasabi"` | Profile in it |
+| `access_key_id` | | An access key instead of the file; goes with `secret_access_key_file` |
+| `secret_access_key_file` | | File with the secret key |
+| `buckets` | `[]` (all) | Bucket names (globs) to watch |
+| `usage` | `true` | Count objects and bytes per bucket |
+| `usage_interval_minutes` | `60` | Minutes between two counts of a bucket |
+| `max_objects` | `1000000` | Buckets with more objects are not counted |
+| `shrink_percent` | `20` | Report a bucket that shrank by more than this |
+| `iam` | `true` | Watch IAM users, access keys, groups and policies |
 
 ## `[guest]`
 

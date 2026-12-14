@@ -44,6 +44,20 @@ Change them per kind with `[severity]` and drop kinds with `ignore`; see
 | `volume.snapshot_created` | OpenStack | critical; info if a trusted user made it |
 | `volume.attachment_changed` | OpenStack | warning; critical if attached to a server you do not watch |
 | `audit.event` | OCI | info (trusted), warning, critical (sensitive) |
+| `bucket.new` | Wasabi | info |
+| `bucket.gone` | Wasabi | critical |
+| `bucket.versioning_changed` | Wasabi | critical when versioning is lost, else warning |
+| `bucket.object_lock_changed` | Wasabi | critical when object lock is lost, else warning |
+| `bucket.policy_changed` | Wasabi | warning |
+| `bucket.acl_changed` | Wasabi | warning |
+| `bucket.public` | Wasabi | critical |
+| `bucket.shrunk` | Wasabi | warning; critical past half |
+| `iam.user_new` | Wasabi | warning |
+| `iam.user_gone` | Wasabi | warning |
+| `iam.user_changed` | Wasabi | warning |
+| `iam.key_new` | Wasabi | warning |
+| `iam.key_gone` | Wasabi | info |
+| `iam.key_status_changed` | Wasabi | warning when activated, info when deactivated |
 | `guest.clone_suspected` | guest | critical |
 | `guest.unclean_reboot` | guest | critical |
 | `guest.reboot` | guest | info |
@@ -53,8 +67,8 @@ Change them per kind with `[severity]` and drop kinds with `ignore`; see
 | `source.error` | maoline | warning, after `source_failure_threshold` failed polls |
 | `source.recovered` | maoline | info |
 
-The details of each kind are in [OpenStack](openstack.md), [OCI](oci.md)
-and [guest checks](guest.md).
+The details of each kind are in [OpenStack](openstack.md), [OCI](oci.md),
+[Wasabi](wasabi.md) and [guest checks](guest.md).
 
 ## Storage
 

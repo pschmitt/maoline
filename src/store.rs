@@ -38,7 +38,7 @@ pub struct SourceStatus {
     pub last_error: Option<String>,
     #[serde(default)]
     pub consecutive_failures: u32,
-    /// The provider: `openstack`, `oci` or `guest`.
+    /// The provider: `openstack`, `oci`, `wasabi` or `guest`.
     #[serde(default)]
     pub kind: String,
     /// What the source watches, for display (e.g. "4 servers").
@@ -59,7 +59,7 @@ pub struct ResourceRow {
     /// Where it runs, as far as the provider tells (host hash, fault domain).
     #[serde(default)]
     pub location: String,
-    /// `server`, `volume`, `instance` or `guest`.
+    /// `server`, `volume`, `instance`, `guest`, `bucket` or `user`.
     #[serde(default)]
     pub kind: String,
     /// What the provider says about it (flavor, zone, addresses, ...), for

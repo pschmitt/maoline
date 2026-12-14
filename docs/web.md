@@ -12,7 +12,8 @@ events, newest first.
 The dashboard is a progressive web app: browsers offer to install it, and
 its service worker shows a short notice when the server cannot be reached
 (it caches nothing). Provider marks: OpenStack from
-[Simple Icons](https://simpleicons.org) (CC0), OCI is Oracle's favicon.
+[Simple Icons](https://simpleicons.org) (CC0), OCI is Oracle's favicon,
+Wasabi a plain bucket.
 
 ## Running it
 

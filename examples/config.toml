@@ -27,6 +27,14 @@ profile = "DEFAULT"
 compartments = ["ocid1.tenancy.oc1..aaaaexample"]
 trusted_principal_names = ["terraform@example.com"]
 
+# A Wasabi account: buckets (versioning, object lock, policy, size) and IAM
+# users and access keys. Credentials from the [wasabi] profile of
+# ~/.aws/credentials.
+[[wasabi]]
+name = "wasabi"
+region = "eu-central-2"
+buckets = ["restic-*"]
+
 # Checks from inside the VM: unclean reboots, clones, migrations, clock jumps.
 [guest]
 metadata = "auto"
