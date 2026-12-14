@@ -76,7 +76,8 @@ pub fn parse_profile(text: &str, name: &str) -> Result<Profile> {
     Ok(Profile {
         user: need("user")?,
         fingerprint: need("fingerprint")?,
-        key_file: need("key_file")?,
+        // May be left out when the maoline config names the key file.
+        key_file: get("key_file").unwrap_or_default(),
         tenancy: need("tenancy")?,
         region: need("region")?,
     })
@@ -90,7 +91,13 @@ pub struct Signer {
 
 impl Signer {
     pub fn new(profile: &Profile, key_file: Option<&Path>) -> Result<Self> {
-        let path = key_file.map_or_else(|| expand_home(Path::new(&profile.key_file)), expand_home);
+        let path = match key_file {
+            Some(p) => expand_home(p),
+            None if profile.key_file.is_empty() => {
+                bail!("the OCI profile has no key_file and the config sets none")
+            }
+            None => expand_home(Path::new(&profile.key_file)),
+        };
         let pem = std::fs::read_to_string(&path)
             .with_context(|| format!("reading API key {}", path.display()))?;
         let key = load_key(&pem).with_context(|| format!("loading API key {}", path.display()))?;
@@ -193,6 +200,15 @@ region = us-ashburn-1
         assert_eq!(p.region, "us-ashburn-1");
         assert_eq!(p.user, "ocid1.user.oc1..aaa");
         assert!(parse_profile(CONFIG, "MISSING").is_err());
+    }
+
+    #[test]
+    fn key_file_may_come_from_the_config() {
+        let c = "[DEFAULT]\nuser=u\nfingerprint=f\ntenancy=t\nregion=r\n";
+        let p = parse_profile(c, "DEFAULT").unwrap();
+        assert!(p.key_file.is_empty());
+        let err = Signer::new(&p, None).err().unwrap().to_string();
+        assert!(err.contains("no key_file"), "{err}");
     }
 
     #[test]
