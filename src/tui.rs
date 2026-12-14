@@ -444,6 +444,21 @@ fn main_loop(terminal: &mut DefaultTerminal, mut app: App) -> Result<()> {
     }
 }
 
+/// A time in the local zone, as short as it can be: `HH:MM` today,
+/// `MM-DD HH:MM` this year, `YYYY-MM-DD HH:MM` otherwise.
+fn short_time(t: Timestamp, now: Timestamp) -> String {
+    let tz = jiff::tz::TimeZone::system();
+    let (t, now) = (t.to_zoned(tz.clone()), now.to_zoned(tz));
+    let fmt = if t.date() == now.date() {
+        "%H:%M"
+    } else if t.year() == now.year() {
+        "%m-%d %H:%M"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    t.strftime(fmt).to_string()
+}
+
 fn sev_style(s: Severity) -> Style {
     match s {
         Severity::Critical => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
@@ -578,7 +593,7 @@ fn draw_events(f: &mut Frame, app: &mut App, area: Rect) {
                 } else {
                     Cell::from("●").style(sev_style(e.severity))
                 },
-                Cell::from(e.time().strftime("%m-%d %H:%M").to_string()),
+                Cell::from(short_time(e.time(), Timestamp::now())),
                 Cell::from(e.severity.as_str()).style(sev_style(e.severity)),
                 Cell::from(e.source.clone()),
                 Cell::from(e.resource_label().to_string()),
@@ -711,7 +726,7 @@ fn draw_expectations(f: &mut Frame, app: &mut App, area: Rect) {
             Row::new(vec![
                 e.id.clone(),
                 state.to_string(),
-                e.until.strftime("%Y-%m-%d %H:%M").to_string(),
+                short_time(e.until, now),
                 e.resource.clone().unwrap_or_else(|| "*".into()),
                 if e.kinds.is_empty() {
                     "*".into()
@@ -943,6 +958,17 @@ mod tests {
             row,
             modifiers: KeyModifiers::NONE,
         }
+    }
+
+    #[test]
+    fn short_times() {
+        let now: Timestamp = "2026-06-15T12:00:00Z".parse().unwrap();
+        let today = short_time("2026-06-15T11:00:00Z".parse().unwrap(), now);
+        let earlier = short_time("2026-03-01T11:00:00Z".parse().unwrap(), now);
+        let old = short_time("2024-03-01T11:00:00Z".parse().unwrap(), now);
+        assert_eq!(today.len(), 5, "{today}");
+        assert_eq!(earlier.len(), 11, "{earlier}");
+        assert_eq!(old.len(), 16, "{old}");
     }
 
     #[test]
