@@ -31,6 +31,22 @@ const LOGIN_COOKIE: &str = "maoline_login";
 
 const INDEX: &str = include_str!("web/index.html");
 const LOGO: &str = include_str!("../.github/logo.svg");
+const MANIFEST: &str = include_str!("web/manifest.webmanifest");
+const SERVICE_WORKER: &str = include_str!("web/sw.js");
+
+/// PNG assets: the app icons and the OCI mark (Oracle's favicon).
+fn png(path: &str) -> Option<&'static [u8]> {
+    Some(match path {
+        "/icons/icon-192.png" => include_bytes!("web/icons/icon-192.png"),
+        "/icons/icon-512.png" => include_bytes!("web/icons/icon-512.png"),
+        "/icons/icon-maskable-512.png" => include_bytes!("web/icons/icon-maskable-512.png"),
+        "/icons/apple-touch-icon.png" | "/apple-touch-icon.png" => {
+            include_bytes!("web/icons/apple-touch-icon.png")
+        }
+        "/icons/oci.png" => include_bytes!("web/icons/oci.png"),
+        _ => return None,
+    })
+}
 
 type Resp = Response<std::io::Cursor<Vec<u8>>>;
 
@@ -89,6 +105,13 @@ impl Web {
             },
             (Method::Get, "/logo.svg" | "/favicon.svg" | "/favicon.ico") => {
                 text(200, "image/svg+xml", LOGO)
+            }
+            (Method::Get, "/manifest.webmanifest") => {
+                text(200, "application/manifest+json", MANIFEST)
+            }
+            (Method::Get, "/sw.js") => text(200, "text/javascript", SERVICE_WORKER),
+            (Method::Get, p) if png(p).is_some() => {
+                bytes(200, "image/png", png(p).unwrap_or_default())
             }
             (Method::Get, "/auth/login") => self.login(query),
             (Method::Get, "/auth/callback") => self.callback(&req, query),
@@ -365,7 +388,7 @@ fn with_security_headers<R: Read>(r: Response<R>) -> Response<R> {
         .with_header(hdr("Referrer-Policy", "no-referrer"))
         .with_header(hdr(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+            "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'",
         ))
         .with_header(hdr("Cache-Control", "no-store"))
 }
@@ -373,6 +396,14 @@ fn with_security_headers<R: Read>(r: Response<R>) -> Response<R> {
 fn text(code: u16, ctype: &str, body: &str) -> Resp {
     with_security_headers(
         Response::from_string(body)
+            .with_status_code(code)
+            .with_header(hdr("Content-Type", ctype)),
+    )
+}
+
+fn bytes(code: u16, ctype: &str, body: &[u8]) -> Resp {
+    with_security_headers(
+        Response::from_data(body.to_vec())
             .with_status_code(code)
             .with_header(hdr("Content-Type", ctype)),
     )

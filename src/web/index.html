@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>maoline</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="theme-color" content="#c4161c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="maoline">
 <style>
 :root {
   --bg: #f6f3ee; --fg: #1e1a17; --muted: #6d655d; --line: #ddd5cb; --card: #fffdf9;
@@ -62,10 +67,29 @@ form.exp input { flex: 1 1 140px; }
 .st { font-size: 12px; font-weight: 650; border-radius: 10px; padding: 1px 8px; border: 1px solid var(--line); }
 .st.good { color: var(--ok); } .st.bad { color: var(--crit); }
 a.host { color: inherit; font-weight: 600; }
+.prov { display: inline-flex; align-items: center; gap: 4px; }
+.prov svg, .prov img { width: 14px; height: 14px; flex: none; }
+.prov.openstack svg { color: #ed1944; } .prov.guest svg { color: var(--muted); }
 .pill { font-size: 11px; font-weight: 700; border-radius: 9px; padding: 0 6px; color: #fff; margin-right: 3px; }
 .pill.critical { background: var(--crit); } .pill.warning { background: var(--warn); }
+dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--fg);
+         padding: 18px 20px 14px; width: min(400px, calc(100vw - 32px)); box-shadow: 0 12px 40px rgba(0,0,0,.35); }
+dialog::backdrop { background: rgba(0,0,0,.45); }
+dialog p { margin: 0 0 16px; font-size: 15px; }
+dialog .acts { display: flex; justify-content: flex-end; gap: 8px; }
+dialog button.primary { background: var(--red); border-color: var(--red); color: #fff; }
 #err { display: none; background: var(--crit); color: #fff; padding: 8px 20px; }
-@media (max-width: 700px) { .hide-sm { display: none; } }
+td.what, td.what * { overflow-wrap: anywhere; }
+td button, td.sev, .tag { white-space: nowrap; }
+h2 { flex-wrap: wrap; }
+@media (max-width: 700px) {
+  .hide-sm { display: none; }
+  main { padding: 12px 10px 32px; }
+  header { padding: 8px 12px; }
+  th, td { padding: 6px 7px; }
+  .tiles { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  form.exp input, form.exp button { flex: 1 1 100%; }
+}
 </style>
 </head>
 <body>
@@ -78,6 +102,8 @@ a.host { color: inherit; font-weight: 600; }
 </header>
 <div id="err"></div>
 <main>
+<dialog id="ask"><form method="dialog"><p id="ask-text"></p>
+  <div class="acts"><button value="no">Cancel</button><button value="yes" class="primary" id="ask-ok">OK</button></div></form></dialog>
 <div id="host-view" hidden></div>
 <div id="main-view">
   <div class="tiles">
@@ -159,6 +185,38 @@ async function load() {
   } catch (e) { fail(e); }
 }
 
+// Provider marks. OpenStack: Simple Icons (CC0). OCI: Oracle's favicon,
+// served as /icons/oci.png. Guest: a terminal prompt.
+const ICONS = {
+  openstack: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M18.575 9.29h5.418v5.42h-5.418zM0 9.29h5.419v5.42H0zm18.575 7.827a1.207 1.207 0 0 1-1.206 1.206H6.623a1.207 1.207 0 0 1-1.205-1.206v-.858H0v5.252a2.236 2.236 0 0 0 2.229 2.23h19.53A2.237 2.237 0 0 0 24 21.512V16.26h-5.425zM21.763.258H2.233a2.236 2.236 0 0 0-2.23 2.23V7.74h5.419v-.858a1.206 1.206 0 0 1 1.205-1.206h10.746a1.206 1.206 0 0 1 1.205 1.206v.858H24V2.487A2.237 2.237 0 0 0 21.763.258Z"/></svg>',
+  oci: '<img src="/icons/oci.png" alt="">',
+  guest: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M4 7l5 5-5 5M12 18h8"/></svg>',
+};
+const PROVIDERS = {openstack: "OpenStack", oci: "OCI", guest: "Guest"};
+
+// A source's provider tag: icon and provider, then the source's own name
+// when it says more than the provider does.
+function provTag(source, withName = true) {
+  const kind = (state.sources[source] || {}).kind || "";
+  const label = PROVIDERS[kind] || kind;
+  const extra = !withName || !label ? (label ? "" : source) : source.toLowerCase() === label.toLowerCase() ? "" : source;
+  return `<span class="tag prov ${esc(kind)}" title="${esc(kind ? label + " source " + source : source)}">${ICONS[kind] || ""}${esc(label || source)}${extra && label ? ` <span class="muted">${esc(extra)}</span>` : ""}</span>`;
+}
+
+// OCI prefixes availability domains with a per-tenancy code ("Abcd:EU-...").
+const zoneName = (z) => z.replace(/^[A-Za-z0-9]{4}:/, "");
+
+// A confirmation in the page's own style instead of the browser's confirm().
+function ask(text, ok = "OK") {
+  const d = $("ask");
+  $("ask-text").textContent = text;
+  $("ask-ok").textContent = ok;
+  d.returnValue = "";
+  d.showModal();
+  $("ask-ok").focus();
+  return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "yes"), {once: true}));
+}
+
 const SEVS = {critical: 2, warning: 1, info: 0};
 const hostKinds = new Set(["server", "instance", "guest"]);
 
@@ -184,7 +242,7 @@ function eventRows(evs) {
       <td class="t" title="${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}</td>
       <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
       <td class="hide-sm">${esc(e.source)}</td>
-      <td><code>${esc(e.kind)}</code>${e.expected ? '<span class="tag">expected</span>' : ""}<br>${esc(e.summary)}${detail}</td>
+      <td class="what"><code>${esc(e.kind)}</code>${e.expected ? '<span class="tag">expected</span>' : ""}<br>${esc(e.summary)}${detail}</td>
       <td>${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}</td></tr>`;
   }).join("");
 }
@@ -207,11 +265,11 @@ function renderHosts() {
     const evs = eventsFor(r);
     const last = evs[0];
     const f = r.facts || {};
-    return `<tr><td><a class="host" href="${hostHref(r)}">${esc(r.name)}</a> <span class="tag">${esc(r.source)}</span></td>
+    return `<tr><td><a class="host" href="${hostHref(r)}">${esc(r.name)}</a> ${provTag(r.source)}</td>
       <td class="${goodState(r.state) ? "ok" : "bad"}">${esc(r.state)}${f.power && f.power !== "running" ? " / " + esc(f.power) : ""}</td>
       <td class="hide-sm"><code>${esc(r.location)}</code></td>
       <td class="hide-sm">${esc(f.flavor || f.shape || f.product || "")}</td>
-      <td class="hide-sm">${esc(f.zone || f["availability domain"] || "")}</td>
+      <td class="hide-sm" title="${esc(f.zone || f["availability domain"] || "")}">${esc(zoneName(f.zone || f["availability domain"] || ""))}</td>
       <td>${pills(evs)}</td>
       <td class="hide-sm">${last ? `<span class="sev ${esc(last.severity)}">${esc(last.kind)}</span> ${ago(last.observed_at)}` : '<span class="muted">none</span>'}</td></tr>`;
   }).join("") || `<tr><td colspan="7" class="muted">No hosts reported yet.</td></tr>`;
@@ -233,7 +291,7 @@ function renderHost(source, id) {
     <p><a class="back" href="#">&larr; all hosts</a></p>
     <div class="hosthead"><h2>${esc(r.name)}</h2>
       <span class="st ${goodState(r.state) ? "good" : "bad"}">${esc(r.state)}</span>
-      <span class="tag">${esc(source)}</span> <span class="tag">${esc(r.kind || "server")}</span>
+      ${provTag(source)} <span class="tag">${esc(r.kind || "server")}</span>
       <span class="muted">checked ${ago(lastPoll)}</span></div>
     <div class="tiles">
       <div class="tile"><div class="n sev critical">${evs.filter((e) => !e.acked && e.severity === "critical").length}</div><div class="l">open critical</div></div>
@@ -269,7 +327,7 @@ function render() {
   $("who").textContent = state.user === "anonymous" ? "" : state.user;
   $("logout").hidden = !state.oidc;
   $("sources").innerHTML = src.map(([name, s]) =>
-    `<tr><td><b>${esc(name)}</b></td>
+    `<tr><td><b>${esc(name)}</b> ${provTag(name, false)}</td>
      <td class="${s.ok ? "ok" : "bad"}">${s.ok ? "ok" : s.last_ok === undefined && !s.consecutive_failures ? "starting" : "failing" + (s.consecutive_failures ? " (" + s.consecutive_failures + "x)" : "")}</td>
      <td class="t hide-sm" title="${esc(s.last_poll)}">${ago(s.last_poll)}</td>
      <td>${esc(s.ok ? s.summary : s.last_error)}</td></tr>`).join("") ||
@@ -296,7 +354,7 @@ document.addEventListener("click", async (ev) => {
     if (b.dataset.unexpect) { await api("DELETE", "/api/expectations/" + encodeURIComponent(b.dataset.unexpect)); return load(); }
     if (b.id === "ack-all") {
       const ids = [...document.querySelectorAll("button[data-ack]")].map((x) => x.dataset.ack);
-      if (ids.length && confirm(`Acknowledge ${ids.length} events?`)) { await api("POST", "/api/ack", {ids}); load(); }
+      if (ids.length && await ask(`Acknowledge ${ids.length} event${ids.length === 1 ? "" : "s"}?`, "Acknowledge")) { await api("POST", "/api/ack", {ids}); load(); }
       return;
     }
     if (b.id === "logout") { await api("POST", "/auth/logout"); location.href = "/"; return; }
@@ -325,6 +383,8 @@ $("f-sev").addEventListener("change", render);
 $("f-open").addEventListener("change", render);
 load();
 setInterval(load, 15000);
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 </script>
 </body>
 </html>

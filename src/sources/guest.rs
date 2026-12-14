@@ -227,6 +227,10 @@ impl Source for Guest {
         SOURCE
     }
 
+    fn kind(&self) -> &'static str {
+        "guest"
+    }
+
     fn poll(&mut self, state: &Value) -> Result<Poll> {
         let prev: GuestState = load_state(state);
         let facts = collect(&self.cfg.metadata)?;

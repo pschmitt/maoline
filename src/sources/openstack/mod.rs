@@ -770,6 +770,10 @@ impl Source for OpenStack {
         &self.cfg.name
     }
 
+    fn kind(&self) -> &'static str {
+        "openstack"
+    }
+
     fn poll(&mut self, state: &Value) -> Result<Poll> {
         let prev: OsState = load_state(state);
         let (obs, token) = match self.fetch(&prev) {

@@ -38,6 +38,9 @@ pub struct SourceStatus {
     pub last_error: Option<String>,
     #[serde(default)]
     pub consecutive_failures: u32,
+    /// The provider: `openstack`, `oci` or `guest`.
+    #[serde(default)]
+    pub kind: String,
     /// What the source watches, for display (e.g. "4 servers").
     #[serde(default)]
     pub summary: Option<String>,

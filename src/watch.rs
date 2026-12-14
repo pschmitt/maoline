@@ -61,22 +61,27 @@ impl Watcher {
         let mut raw = Vec::new();
         let threshold = self.cfg.source_failure_threshold;
 
-        let mut outcomes: Vec<(String, Result<crate::sources::Poll, String>)> = Vec::new();
+        type Outcome = (String, &'static str, Result<crate::sources::Poll, String>);
+        let mut outcomes: Vec<Outcome> = Vec::new();
         for src in &mut self.sources {
             let name = src.name().to_string();
             let prev = state.get(&name).cloned().unwrap_or(serde_json::Value::Null);
-            outcomes.push((name, src.poll(&prev).map_err(|e| format!("{e:#}"))));
+            let polled = src.poll(&prev).map_err(|e| format!("{e:#}"));
+            outcomes.push((name, src.kind(), polled));
         }
         for (name, err) in &self.broken {
-            outcomes.push((name.clone(), Err(err.clone())));
+            outcomes.push((name.clone(), "", Err(err.clone())));
         }
 
         let now = Timestamp::now();
-        for (name, outcome) in outcomes {
+        for (name, kind, outcome) in outcomes {
             let st = status
                 .entry(name.clone())
                 .or_insert_with(SourceStatus::default);
             st.last_poll = Some(now);
+            if !kind.is_empty() {
+                st.kind = kind.to_string();
+            }
             match outcome {
                 Ok(p) => {
                     if st.consecutive_failures >= threshold {
@@ -134,6 +139,16 @@ impl Watcher {
         // Log first, then notify: a crash in between loses a notification,
         // never an event.
         self.store.append_events(&fresh)?;
+        // Forget sources that are no longer configured (removed or renamed),
+        // so they do not linger as stale rows.
+        let configured: std::collections::BTreeSet<String> = self
+            .sources
+            .iter()
+            .map(|s| s.name().to_string())
+            .chain(self.broken.iter().map(|(n, _)| n.clone()))
+            .collect();
+        status.retain(|name, _| configured.contains(name));
+        state.retain(|name, _| configured.contains(name));
         self.store.save_state(&state)?;
         self.store.save_status(&status)?;
         for ev in &fresh {

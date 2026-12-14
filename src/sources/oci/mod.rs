@@ -544,6 +544,10 @@ impl Source for Oci {
         &self.cfg.name
     }
 
+    fn kind(&self) -> &'static str {
+        "oci"
+    }
+
     fn poll(&mut self, state: &Value) -> Result<Poll> {
         let prev: OciState = load_state(state);
         let obs = self.fetch(&prev)?;
