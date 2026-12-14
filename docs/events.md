@@ -72,7 +72,8 @@ The details of each kind are in [OpenStack](openstack.md), [OCI](oci.md),
 
 ## Storage
 
-Events are appended to `events.jsonl` in the state directory and never
-rewritten, except when the watcher starts and prunes those older than
-`retention_days`. Acknowledgements live in `acks.json`, so the event log
+Events are rows of the `events` table in `maoline.db` in the state directory
+(indexed by time, source, kind and severity) and are never changed, except
+that the watcher deletes those older than `retention_days` when it starts.
+Acknowledgements live in their own table, so the event log
 stays a plain record.

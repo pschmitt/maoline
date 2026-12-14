@@ -16,7 +16,7 @@ nix flake check
 | `src/main.rs` | The CLI (clap) |
 | `src/config.rs` | The configuration file |
 | `src/event.rs` | Events, severities, ids |
-| `src/store.rs` | The state directory: state, status, events, acks, maintenance windows |
+| `src/store.rs` | The SQLite state database: schema migrations, events, acks, maintenance windows, source state and status |
 | `src/watch.rs` | The poll loop |
 | `src/rules.rs` | Ignore rules, severity overrides, maintenance windows |
 | `src/notify.rs` | ntfy, webhooks, commands |
@@ -41,6 +41,11 @@ observation (a request id, an audit event id, a boot id), so polling the
 same thing twice never logs it twice.
 
 ## Tests
+
+The schema lives in `MIGRATIONS` in `src/store.rs`: append a migration, never
+edit a released one. Every store call opens a short connection with a busy
+timeout, so keep transactions small. SQLite is bundled (`rusqlite` with the
+`bundled` feature), which needs a C compiler at build time.
 
 `cargo test` runs without network access or cloud credentials. Testing
 against a real cloud is fine; point `--state-dir` at a scratch directory.

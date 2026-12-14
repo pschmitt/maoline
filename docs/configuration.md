@@ -14,7 +14,7 @@ point at files that hold them.
 | Key | Default | |
 | --- | --- | --- |
 | `interval` | `300` | Seconds between two polls (at least 30) |
-| `state_dir` | see [usage](usage.md#paths) | Where events and state live |
+| `state_dir` | see [usage](usage.md#paths) | Where the state database (`maoline.db`) lives |
 | `retention_days` | `180` | Events older than this are pruned when the watcher starts |
 | `source_failure_threshold` | `3` | Failed polls in a row before `source.error` |
 | `ignore` | `[]` | Event kinds (globs) that are dropped, e.g. `["instance.new"]` |

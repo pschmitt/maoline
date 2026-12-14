@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- State moves from plain files to one SQLite database, `maoline.db`, in the
+  state directory (WAL, schema migrations, indexed events). The old files are
+  imported once and renamed to `*.migrated`. Requires Rust 1.89.
 - "Expectations" are now "maintenance windows": `maoline maintenance
   add|list|rm` (the old `expect`, `expectations` and `unexpect` stay as hidden
   aliases for one release), a Windows tab in the TUI, `/api/maintenance` in

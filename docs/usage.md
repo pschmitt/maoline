@@ -15,6 +15,16 @@ or `state_dir` in the configuration) override them. Under systemd,
 `StateDirectory=` is used. Run the CLI as the same user as the watcher, or
 with the same `--state-dir`, to see its events.
 
+The state directory holds one SQLite database, `maoline.db` (WAL mode, mode
+`0600`, so `maoline.db-wal` and `maoline.db-shm` appear next to it while a
+process has it open). The watcher, `maoline web`, the TUI and the CLI share it
+and may run at the same time. Back it up with `sqlite3 maoline.db ".backup
+FILE"`, or copy the three files together. State written by earlier versions
+(`events.jsonl`, `acks.json`, `state.json`, `status.json`, `expectations.json`,
+`guest-shutdown.json`) is imported the first time the database is created, and
+the files are renamed to `*.migrated`; they are never deleted and never read
+again.
+
 ## Commands
 
 | Command | |

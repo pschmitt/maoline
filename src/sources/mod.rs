@@ -1,6 +1,6 @@
 //! Sources: everything maoline polls.
 //!
-//! A source keeps its own state between polls (stored in `state.json`).
+//! A source keeps its own state between polls (stored in the state database).
 //! The first poll of a source only records a baseline and reports nothing,
 //! so starting maoline on an old project does not replay its history.
 

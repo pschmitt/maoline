@@ -45,7 +45,7 @@ On every poll maoline records:
 ## The clean-shutdown marker
 
 When the watcher stops (`SIGTERM`, as systemd sends at shutdown), it writes
-`guest-shutdown.json` with the current boot id. On the next boot, a marker
+the marker (the current boot id) into the state database. On the next boot, a marker
 for the previous boot means it shut down cleanly. A marker for the current
 boot (the watcher was only restarted) is discarded when the watcher
 starts.
