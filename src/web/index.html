@@ -77,7 +77,6 @@ dialog:has(form.mw) { width: min(480px, calc(100vw - 32px)); }
 .st { font-size: 12px; font-weight: 650; border-radius: 10px; padding: 1px 8px; border: 1px solid var(--line); }
 .st.good { color: var(--ok); } .st.bad { color: var(--crit); }
 a.host { color: inherit; font-weight: 600; }
-.hostcell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
 .prov { display: inline-flex; align-items: center; gap: 4px; }
 .prov svg, .prov img { width: 14px; height: 14px; flex: none; }
 .prov.openstack svg { color: #ed1944; } .prov.wasabi svg { color: #01cd3e; } .prov.guest svg { color: var(--muted); }
@@ -136,12 +135,12 @@ h2 { flex-wrap: wrap; }
   </div>
 
   <h2>Hosts</h2>
-  <table><thead><tr><th>Host</th><th>State</th><th class="hide-sm">Where</th><th class="hide-sm">Flavor</th>
+  <table><thead><tr><th>Host</th><th class="hide-sm">Source</th><th>State</th><th class="hide-sm">Where</th><th class="hide-sm">Flavor</th>
     <th class="hide-sm">Zone</th><th>Open</th><th class="hide-sm">Last event</th></tr></thead>
   <tbody id="hosts"></tbody></table>
 
   <h2>Sources</h2>
-  <table><thead><tr><th>Source</th><th>State</th><th class="hide-sm">Last poll</th><th>Summary</th><th class="hide-sm">Last event</th></tr></thead>
+  <table><thead><tr><th>Source</th><th>Type</th><th>State</th><th class="hide-sm">Last poll</th><th>Summary</th><th class="hide-sm">Last event</th></tr></thead>
   <tbody id="sources"></tbody></table>
 
   <h2>Events <span class="sp"></span>
@@ -223,6 +222,14 @@ function provTag(source, withName = true) {
   return `<a class="tag prov srclink ${esc(kind)}" href="${srcHref(source)}" title="${esc(kind ? label + " source " + source : source)}">${ICONS[kind] || ""}${esc(label || source)}${extra && label ? ` <span class="muted">${esc(extra)}</span>` : ""}</a>`;
 }
 
+// A plain table cell for a source: the provider's icon, then the source's
+// name (a link to its page) or, with label, the provider's name.
+function provCell(source, label = false) {
+  const kind = srcKind(source);
+  const text = label ? (PROVIDERS[kind] || kind || source) : source;
+  return `<a class="prov srclink ${esc(kind)}" href="${srcHref(source)}" title="${esc((PROVIDERS[kind] || kind) + " source " + source)}">${ICONS[kind] || ""}<span class="name">${esc(text)}</span></a>`;
+}
+
 // OCI prefixes availability domains with a per-tenancy code ("Abcd:EU-...").
 const zoneName = (z) => z.replace(/^[A-Za-z0-9]{4}:/, "");
 
@@ -270,7 +277,7 @@ function eventRows(evs) {
     return `<tr class="ev ${e.acked ? "acked" : ""}" data-id="${esc(e.id)}">
       <td class="t" title="${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}</td>
       <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
-      <td class="hide-sm"><a class="prov srclink ${esc(srcKind(e.source))}" href="${srcHref(e.source)}">${ICONS[srcKind(e.source)] || ""}<span class="name">${esc(e.source)}</span></a></td>
+      <td class="hide-sm">${provCell(e.source)}</td>
       <td class="what"><code>${esc(e.kind)}</code>${e.in_maintenance ? '<span class="tag">maintenance</span>' : ""}${acts}<br>${esc(e.summary)}${detail}</td>
       <td>${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}</td></tr>`;
   }).join("");
@@ -293,14 +300,15 @@ function renderHosts() {
   $("hosts").innerHTML = hosts.map((r) => {
     const evs = eventsFor(r);
     const f = r.facts || {};
-    return `<tr class="go" tabindex="0" data-go="${esc(hostHref(r))}"><td><div class="hostcell"><a class="host" href="${hostHref(r)}">${esc(r.name)}</a>${provTag(r.source)}</div></td>
+    return `<tr class="go" tabindex="0" data-go="${esc(hostHref(r))}"><td><a class="host" href="${hostHref(r)}">${esc(r.name)}</a></td>
+      <td class="hide-sm">${provCell(r.source)}</td>
       <td class="${goodState(r.state) ? "ok" : "bad"}">${esc(r.state)}${f.power && f.power !== "running" ? " / " + esc(f.power) : ""}</td>
       <td class="hide-sm"><code>${esc(r.location)}</code></td>
       <td class="hide-sm">${esc(f.flavor || f.shape || f.product || "")}</td>
       <td class="hide-sm" title="${esc(f.zone || f["availability domain"] || "")}">${esc(zoneName(f.zone || f["availability domain"] || ""))}</td>
       <td>${pills(evs)}</td>
       <td class="hide-sm">${lastEvent(evs)}</td></tr>`;
-  }).join("") || `<tr><td colspan="7" class="muted">No hosts reported yet.</td></tr>`;
+  }).join("") || `<tr><td colspan="8" class="muted">No hosts reported yet.</td></tr>`;
 }
 
 function renderHost(source, id) {
@@ -447,12 +455,13 @@ function renderPage() {
   $("who").textContent = state.user === "anonymous" ? "" : state.user;
   $("logout").hidden = !state.oidc;
   $("sources").innerHTML = src.map(([name, s]) =>
-    `<tr class="go" tabindex="0" data-go="${esc(srcHref(name))}"><td><a class="srclink" href="${srcHref(name)}"><b class="name">${esc(name)}</b></a> ${provTag(name, false)}</td>
+    `<tr class="go" tabindex="0" data-go="${esc(srcHref(name))}"><td><a class="srclink" href="${srcHref(name)}"><b class="name">${esc(name)}</b></a></td>
+     <td>${provCell(name, true)}</td>
      <td class="${s.ok ? "ok" : "bad"}">${s.ok ? "ok" : s.last_ok === undefined && !s.consecutive_failures ? "starting" : "failing" + (s.consecutive_failures ? " (" + s.consecutive_failures + "x)" : "")}</td>
      <td class="t hide-sm" title="${esc(s.last_poll)}">${ago(s.last_poll)}</td>
      <td>${esc(s.ok ? s.summary : s.last_error)}</td>
      <td class="hide-sm">${lastEvent(state.events.filter((e) => e.source === name))}</td></tr>`).join("") ||
-    `<tr><td colspan="5" class="muted">No source has run yet.</td></tr>`;
+    `<tr><td colspan="6" class="muted">No source has run yet.</td></tr>`;
   const sev = $("f-sev").value, onlyOpen = $("f-open").checked;
   const evs = state.events.filter((e) => (!sev || e.severity === sev) && (!onlyOpen || !e.acked));
   $("events").innerHTML = eventRows(evs) || `<tr><td colspan="5" class="muted">Nothing to see. Suspiciously quiet.</td></tr>`;
