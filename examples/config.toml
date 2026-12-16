@@ -26,6 +26,8 @@ profile = "DEFAULT"
 # The Audit API only lists the compartment you ask for, not its children.
 compartments = ["ocid1.tenancy.oc1..aaaaexample"]
 trusted_principal_names = ["terraform@example.com"]
+# Routine calls by rotating resource principals (Oracle's cost optimizer):
+# info_events = ["SummarizeMetricsData"]
 
 # A Wasabi account: buckets (versioning, object lock, policy, size) and IAM
 # users and access keys. Credentials from the [wasabi] profile of

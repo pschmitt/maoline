@@ -104,6 +104,8 @@ pub struct Ctx<'a> {
     /// Audit event names (globs) that copy, expose or take apart an
     /// instance.
     pub sensitive: &'a [String],
+    /// Routine audit event names (globs): info regardless of the principal.
+    pub info: &'a [String],
     pub overlap: SignedDuration,
 }
 
@@ -149,7 +151,7 @@ impl Ctx<'_> {
             .as_str()
             .and_then(|s| s.parse::<u16>().ok())
             .is_some_and(|s| s >= 400);
-        let severity = if trusted {
+        let severity = if trusted || self.info.iter().any(|p| glob_match::glob_match(p, name)) {
             Severity::Info
         } else if principal_id.is_none() && principal_name.is_none() {
             // No principal: Oracle's own services.
@@ -598,6 +600,7 @@ impl Source for Oci {
             watched_ids: &watched_ids,
             excluded_ids: &obs.excluded,
             sensitive: &self.cfg.sensitive_events,
+            info: &self.cfg.info_events,
             overlap: SignedDuration::from_mins(self.cfg.audit_overlap_minutes as i64),
         };
         let (events, next) = diff(&prev, &obs, &ctx, Timestamp::now());
@@ -679,6 +682,7 @@ mod tests {
             watched_ids: &none,
             excluded_ids: &obs.excluded,
             sensitive: &sensitive,
+            info: &["SummarizeMetricsData".to_string()],
             overlap: SignedDuration::from_mins(30),
         };
         diff(prev, obs, &ctx, Timestamp::now())
@@ -707,6 +711,9 @@ mod tests {
                 audit("a3", "GetInstance", Some("stranger"), "GET"),
                 audit("a4", "UpdateInstance", Some("ci-bot"), "PUT"),
                 audit("a5", "ExportImage", None, "POST"),
+                // A routine call in `info`: info despite an untrusted,
+                // rotating resource principal.
+                audit("a6", "SummarizeMetricsData", Some("rotating"), "POST"),
             ],
             audit_window_end: Some(Timestamp::now()),
             excluded: BTreeSet::new(),
@@ -717,7 +724,7 @@ mod tests {
         assert_eq!(find("instance.host_changed").len(), 1);
         assert_eq!(find("instance.maintenance")[0].severity, Severity::Warning);
         let audits = find("audit.event");
-        assert_eq!(audits.len(), 4, "the GET is dropped");
+        assert_eq!(audits.len(), 5, "the GET is dropped");
         let sev = |id: &str| {
             audits
                 .iter()
@@ -729,6 +736,7 @@ mod tests {
         assert_eq!(sev("a2"), Severity::Info);
         assert_eq!(sev("a4"), Severity::Info);
         assert_eq!(sev("a5"), Severity::Warning);
+        assert_eq!(sev("a6"), Severity::Info);
         // The overlap window returns the same events again: no duplicates.
         let (again, _) = run(&st2, &obs);
         assert!(again.iter().all(|e| e.kind != "audit.event"));

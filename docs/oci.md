@@ -62,6 +62,7 @@ Every write call (POST, PUT, DELETE, …) in the compartments becomes an
 | Event | Severity |
 | --- | --- |
 | By a trusted principal (`trusted_principal_ids`, `trusted_principal_names`, or the API key's user) | info |
+| A routine call named in `info_events` | info |
 | Without a principal (Oracle's own services) | warning |
 | Copying, exporting, attaching, console access or instance actions, by anyone else | critical |
 | Anything else, by anyone else | warning |
@@ -79,6 +80,16 @@ ignore_event_types = ["com.oraclecloud.cloudguard.*"]
 ```
 
 The event type is in every event's details (`maoline show ID`).
+
+Some OCI services act under **resource principals** whose OCIDs rotate —
+Oracle's cost optimizer, for instance, appears as a fresh
+`ocid1.optimizervrp.*` principal with every call, so a `trusted_principal_ids`
+allowlist cannot catch them. Keep such calls at info by their stable
+operation name instead:
+
+```toml
+info_events = ["SummarizeMetricsData"]
+```
 
 ## Skipping resources
 

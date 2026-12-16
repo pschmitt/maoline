@@ -65,6 +65,7 @@ One table per tenancy and region. See [OCI](oci.md).
 | `exclude_names` | `[]` | Skip instances by name (globs) |
 | `exclude_tags` | `[]` | Skip instances by tag: `key` or `key=value` (globs); freeform tags and defined tags as `namespace.key` |
 | `sensitive_events` | see [OCI](oci.md) | Audit event names (globs) that are critical when someone else does them |
+| `info_events` | `[]` | Routine audit event names (globs), e.g. provider calls by rotating resource principals, kept at info instead of warning |
 
 ## `[[wasabi]]`
 

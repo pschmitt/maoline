@@ -300,6 +300,10 @@ pub struct OciConfig {
     /// instance: critical when someone else does them.
     #[serde(default = "default_sensitive_events")]
     pub sensitive_events: Vec<String>,
+    /// Routine audit event names (globs), e.g. provider-internal calls by
+    /// rotating resource principals: info instead of warning.
+    #[serde(default)]
+    pub info_events: Vec<String>,
     /// Report read-only (GET/HEAD) audit events too.
     #[serde(default)]
     pub include_reads: bool,

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- OCI: new `info_events` option (audit event name globs) that keeps routine
+  provider calls at info instead of warning. It covers providers that act
+  under rotating resource principals — Oracle's cost optimizer, for instance,
+  which appears as a fresh `ocid1.optimizervrp.*` principal with each call and
+  so cannot be listed in `trusted_principal_ids`.
 - Dashboard: the hosts table has a Source column (provider icon and source
   name) and the sources table a Type column (provider icon and name),
   instead of provider tags squeezed under the names.
