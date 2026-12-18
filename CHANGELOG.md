@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Dashboard: event summaries highlight the action, the resource (linked
+  when it is a watched host), the actor and failures, and shorten long OCIDs
+  (full id on hover).
 - Dashboard: open critical events are listed at the top of the overview
   (only when there are any), with their own "Acknowledge all".
 - Dashboard: the count tiles are clickable (and keyboard accessible): a

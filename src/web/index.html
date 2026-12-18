@@ -68,6 +68,12 @@ pre { margin: 6px 0 0; font: 12px/1.4 ui-monospace, monospace; white-space: pre-
 .json .copy:hover, .json .copy:focus-visible { opacity: 1; }
 .j-key { color: var(--j-key); } .j-str { color: var(--j-str); } .j-num { color: var(--j-num); }
 .j-lit { color: var(--j-lit); font-weight: 600; }
+.h-act { color: var(--j-lit); font-weight: 600; }
+.h-res, a.h-res { color: var(--j-key); font-weight: 600; }
+.h-actor { color: var(--j-str); }
+.h-id { font: 12px ui-monospace, monospace; color: var(--muted); }
+.h-bad { color: var(--crit); font-weight: 600; }
+.mono { font-family: ui-monospace, monospace; font-size: 12px; }
 button, select, input { font: inherit; color: var(--fg); background: var(--card);
                         border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
 button { cursor: pointer; }
@@ -332,6 +338,45 @@ document.addEventListener("change", (ev) => {
   render();
 });
 
+// The summary with what the event names in its fields picked out: the
+// action, the resource (a link when it is a watched host), the actor; long
+// OCIDs are shortened (the full id on hover).
+const OCID = /ocid1\.[a-z0-9]+\.[a-z0-9-]*\.[a-z0-9-]*\.[a-z0-9]{12,}/;
+function shortId(id) {
+  const m = id.match(/^ocid1\.([a-z0-9]+)\./);
+  return m && id.length > 30 ? `ocid1.${m[1]}.…${id.slice(-6)}` : id;
+}
+function summaryHtml(e) {
+  const d = e.details && typeof e.details === "object" ? e.details : {};
+  const host = e.resource_id && allResources().find((r) => r.source === e.source && r.id === e.resource_id && hostKinds.has(r.kind || "server"));
+  const marks = new Map();
+  const mark = (text, cls) => { if (typeof text === "string" && text.length > 1 && !marks.has(text)) marks.set(text, cls); };
+  mark(d.event_name, "h-act");
+  mark(d.action, "h-act");
+  mark(e.resource_name, "h-res");
+  mark(e.resource_id, "h-res");
+  mark(e.actor, "h-actor");
+  const reEsc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Whole words only: an action "create" is not marked inside "created".
+  const alts = [...marks.keys()].sort((a, b) => b.length - a.length).map((x) => `(?<![\\w.-])${reEsc(x)}(?![\\w-])`);
+  const re = new RegExp([...alts, OCID.source, "\\(failed\\)"].join("|"), "g");
+  const piece = (text) => {
+    const cls = marks.get(text) || (text === "(failed)" ? "h-bad" : "h-id");
+    const short = shortId(text);
+    const inner = short === text ? esc(text) : `<span title="${esc(text)}">${esc(short)}</span>`;
+    const mono = short !== text && cls !== "h-id" ? " mono" : "";
+    if (cls === "h-res" && host) return `<a class="h-res${mono}" href="${esc(hostHref(host))}">${inner}</a>`;
+    return `<span class="${cls}${mono}">${inner}</span>`;
+  };
+  let out = "", last = 0;
+  for (const m of String(e.summary || "").matchAll(re)) {
+    if (!m[0]) break;
+    out += esc(e.summary.slice(last, m.index)) + piece(m[0]);
+    last = m.index + m[0].length;
+  }
+  return out + esc(String(e.summary || "").slice(last));
+}
+
 function eventRows(evs) {
   return evs.map((e) => {
     const detail = open.has(e.id) ? jsonBlock({
@@ -343,7 +388,7 @@ function eventRows(evs) {
       <td class="t" title="${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}</td>
       <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
       <td class="hide-sm">${provCell(e.source)}</td>
-      <td class="what"><code>${esc(e.kind)}</code>${e.in_maintenance ? '<span class="tag">maintenance</span>' : ""}${acts}<br>${esc(e.summary)}${detail}</td>
+      <td class="what"><code>${esc(e.kind)}</code>${e.in_maintenance ? '<span class="tag">maintenance</span>' : ""}${acts}<br>${summaryHtml(e)}${detail}</td>
       <td>${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}</td></tr>`;
   }).join("");
 }

@@ -26,6 +26,11 @@ info" tile filters the page's events to that severity (open only) and
 scrolls to them, "events kept" shows all of them, and "sources ok" scrolls
 to the sources.
 
+An event's summary is highlighted from its own fields: the action (an OCI
+audit event name, an OpenStack instance action), the resource (a link to
+its page when it is a watched host), the actor, and `(failed)`. Long OCIDs
+are shortened to `ocid1.<type>.…<last 6>`, the full id on hover.
+
 Every events table (overview, host and source pages) has the same filters:
 a severity (all, warning and up, or one severity) and "open only". The
 choice is shared by the pages and kept in the browser. A click on an event
