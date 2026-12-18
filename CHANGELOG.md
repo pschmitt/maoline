@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A rule action that fails (a command exits non-zero or times out) raises a
+  critical `rule.failed` event, so it is notified instead of only marked ✗
+  on the event that triggered it.
 - Rules: new conditions `actors` (globs on who did it) and `hours` (daily
   time windows such as `"22:45-01:00"`, with an optional `timezone`), e.g.
   to drop the volume backups OCI's backup policy makes every night, but only

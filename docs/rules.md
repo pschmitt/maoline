@@ -95,4 +95,7 @@ once, even when both its `min_severity` and a `notify` action ask for it.
 Every action a rule took is recorded on the event (`actions`: rule,
 action, detail, whether it worked and the error). `maoline show ID`, the
 TUI's event details and the dashboard show them. A failed command does not
-stop the other actions; it is also reported on stderr.
+stop the other actions; it is also reported on stderr and raises a
+critical `rule.failed` event of its own (source `maoline`, the same
+resource), which the rules and notifiers handle like any other: a hold that
+did not happen is paged, not only marked on the event that asked for it.

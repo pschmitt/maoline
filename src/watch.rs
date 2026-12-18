@@ -156,7 +156,10 @@ impl Watcher {
 
         let mut fresh = Vec::new();
         let mut outcomes = Vec::new();
-        for ev in raw {
+        // Failed rule actions raise `rule.failed` events, which go through
+        // the same rules and notifiers.
+        let mut queue: std::collections::VecDeque<Event> = raw.into();
+        while let Some(ev) = queue.pop_front() {
             let Some(ev) = rules::apply(&self.cfg, &windows, ev) else {
                 continue;
             };
@@ -170,6 +173,7 @@ impl Watcher {
             // Protective actions (a hold on an unlock, ...) first: they
             // matter more than the record of them.
             rules::run_commands(&mut ev, &out);
+            queue.extend(rules::failures(&ev));
             fresh.push(ev);
             outcomes.push(out);
         }

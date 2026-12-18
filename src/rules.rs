@@ -219,6 +219,47 @@ pub fn run_commands(ev: &mut Event, out: &Outcome) {
     }
 }
 
+/// A `rule.failed` event (critical) for every action of `ev` that failed,
+/// so that a protective command that did not run is noticed, not just
+/// recorded on the event that asked for it. Failures of `rule.failed`
+/// events raise nothing more.
+pub fn failures(ev: &Event) -> Vec<Event> {
+    if ev.kind == "rule.failed" {
+        return Vec::new();
+    }
+    ev.actions
+        .iter()
+        .filter(|a| !a.ok)
+        .map(|a| {
+            let error = a.error.as_deref().unwrap_or("failed");
+            let mut f = Event::new(
+                "maoline",
+                "rule.failed",
+                Severity::Critical,
+                &format!("{}/{}/{}", ev.id, a.rule, a.action),
+                format!(
+                    "rule {:?} could not {} for {} ({}): {error}",
+                    a.rule, a.action, ev.kind, ev.id
+                ),
+            )
+            .details(serde_json::json!({
+                "event": ev.id,
+                "event_kind": ev.kind,
+                "event_source": ev.source,
+                "event_summary": ev.summary,
+                "rule": a.rule,
+                "action": a.action,
+                "detail": a.detail,
+                "error": error,
+            }));
+            if let Some(id) = &ev.resource_id {
+                f = f.resource(id, ev.resource_name.as_deref());
+            }
+            f
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +425,34 @@ timezone = "Nowhere/Atlantis""#,
                 format!("[[rule]]\nname = \"x\"\n{bad}\nactions = [{{ type = \"ignore\" }}]\n");
             assert!(Config::parse(&cfg).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn failed_actions_raise_rule_failed() {
+        let mut ev = Event::new("oci", "audit.event", Severity::Critical, "k", "s".into())
+            .resource("ocid1.instance.x", Some("web-01"));
+        assert!(failures(&ev).is_empty());
+        for ok in [true, false] {
+            ev.actions.push(ActionRecord {
+                rule: "hold".into(),
+                action: "command".into(),
+                detail: "hold web-01".into(),
+                ok,
+                error: (!ok).then(|| "exit status: 1".into()),
+            });
+        }
+        let f = failures(&ev);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].kind, "rule.failed");
+        assert_eq!(f[0].severity, Severity::Critical);
+        assert_eq!(f[0].resource_name.as_deref(), Some("web-01"));
+        assert!(f[0].summary.contains("exit status: 1"), "{}", f[0].summary);
+        // Stable id: the same failure is one event.
+        assert_eq!(f[0].id, failures(&ev)[0].id);
+
+        let mut again = f[0].clone();
+        again.actions = ev.actions.clone();
+        assert!(failures(&again).is_empty(), "no failure of a failure");
     }
 
     #[test]

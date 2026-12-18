@@ -66,6 +66,7 @@ Change them per kind with `[severity]` and drop kinds with `ignore`; see
 | `guest.identity_changed` | guest | warning |
 | `source.error` | maoline | warning, after `source_failure_threshold` failed polls |
 | `source.recovered` | maoline | info |
+| `rule.failed` | maoline | critical: a rule's action (a command) failed; names the rule, the event and the error |
 
 The details of each kind are in [OpenStack](openstack.md), [OCI](oci.md),
 [Wasabi](wasabi.md) and [guest checks](guest.md).
