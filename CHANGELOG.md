@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Wasabi: a request that fails without an answer (connection or read
+  timeout) is tried twice more before the poll fails, and a bucket size
+  listing that breaks off keeps the last known size instead of failing the
+  whole poll. Flaky connections no longer raise `source.error` every few
+  hours.
 - OCI: new `info_events` option (audit event name globs) that keeps routine
   provider calls at info instead of warning. It covers providers that act
   under rotating resource principals — Oracle's cost optimizer, for instance,

@@ -24,6 +24,9 @@ use crate::store::ResourceRow;
 use sign::{Credentials, EMPTY_SHA256, mask_key};
 use xml::Node;
 
+/// Pauses before the retries of a request that failed on the way.
+const RETRY_PAUSES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WasabiState {
     #[serde(default)]
@@ -527,34 +530,19 @@ impl Wasabi {
         } else {
             format!("https://{host}{path}?{qs}")
         };
-        let date = sign::amz_date(Timestamp::now());
-        let auth = sign::authorization(
-            &self.creds,
-            &sign::Request {
-                method: "GET",
-                path,
-                query: &query,
-                headers: &[
-                    ("host", host),
-                    ("x-amz-content-sha256", EMPTY_SHA256),
-                    ("x-amz-date", &date),
-                ],
-                payload_sha256: EMPTY_SHA256,
-            },
-            &date,
-            region,
-            service,
-        );
-        let resp = self
-            .client
-            .get(&url)
-            .header("x-amz-date", &date)
-            .header("x-amz-content-sha256", EMPTY_SHA256)
-            .header("authorization", auth)
-            .send()
-            .with_context(|| format!("GET {host}{path}"))?;
-        let status = resp.status();
-        let body = resp.text()?;
+        // Wasabi drops connections now and then; a request that failed on
+        // the way (not with an HTTP error) is tried again, after a pause.
+        let mut attempt = 0;
+        let (status, body) = loop {
+            match self.send(&url, host, region, service, path, &query) {
+                Ok(r) => break r,
+                Err(_) if attempt < RETRY_PAUSES.len() => {
+                    std::thread::sleep(RETRY_PAUSES[attempt]);
+                    attempt += 1;
+                }
+                Err(e) => return Err(e).with_context(|| format!("GET {host}{path}")),
+            }
+        };
         if status.is_success() {
             return Ok(Ok(body));
         }
@@ -569,6 +557,45 @@ impl Wasabi {
             status: status.as_u16(),
             code,
         }))
+    }
+
+    /// One signed GET: status and body, or a transport error.
+    fn send(
+        &self,
+        url: &str,
+        host: &str,
+        region: &str,
+        service: &str,
+        path: &str,
+        query: &[(String, String)],
+    ) -> std::result::Result<(reqwest::StatusCode, String), reqwest::Error> {
+        let date = sign::amz_date(Timestamp::now());
+        let auth = sign::authorization(
+            &self.creds,
+            &sign::Request {
+                method: "GET",
+                path,
+                query,
+                headers: &[
+                    ("host", host),
+                    ("x-amz-content-sha256", EMPTY_SHA256),
+                    ("x-amz-date", &date),
+                ],
+                payload_sha256: EMPTY_SHA256,
+            },
+            &date,
+            region,
+            service,
+        );
+        let resp = self
+            .client
+            .get(url)
+            .header("x-amz-date", &date)
+            .header("x-amz-content-sha256", EMPTY_SHA256)
+            .header("authorization", auth)
+            .send()?;
+        let status = resp.status();
+        Ok((status, resp.text()?))
     }
 
     fn s3_host(&self, region: &str) -> String {
@@ -682,7 +709,13 @@ impl Wasabi {
                         >= SignedDuration::from_mins(self.cfg.usage_interval_minutes as i64)
                 });
             if due {
-                b.usage = self.usage(&region, &path)?;
+                // Listing a big bucket takes many requests; when one of them
+                // fails, the last known size stands and the next poll tries
+                // again.
+                match self.usage(&region, &path) {
+                    Ok(u) => b.usage = u,
+                    Err(e) => eprintln!("maoline: {}: counting {name}: {e:#}", self.cfg.name),
+                }
             }
         }
         Ok(b)

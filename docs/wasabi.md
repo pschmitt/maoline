@@ -93,6 +93,11 @@ charge for these requests, but a large bucket takes a while to list:
 buckets with more than `max_objects` (1,000,000) objects are not counted.
 Turn counting off with `usage = false`.
 
+When a listing fails half way (Wasabi drops a connection now and then),
+the last known size stands and the next poll counts again; the rest of the
+poll goes on. Every request that fails on the way, without an answer, is
+tried twice more after a short pause before it counts as failed.
+
 Pruning a backup repository shrinks its bucket on purpose. Raise
 `shrink_percent`, or announce the prune with `maoline maintenance add`.
 
