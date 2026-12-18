@@ -14,10 +14,12 @@
 :root {
   --bg: #f6f3ee; --fg: #1e1a17; --muted: #6d655d; --line: #ddd5cb; --card: #fffdf9;
   --red: #c4161c; --crit: #c4161c; --warn: #b86e00; --info: #49627a; --ok: #2f7a3d;
+  --j-key: #49627a; --j-str: #2f7a3d; --j-num: #b86e00; --j-lit: #8a3fa0; --j-bg: #f1ece4;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #15120f; --fg: #eee6dc; --muted: #a0968b; --line: #332c26; --card: #1d1915;
-          --crit: #ff5a52; --warn: #f0a63a; --info: #8eb1d0; --ok: #6cc47d; }
+          --crit: #ff5a52; --warn: #f0a63a; --info: #8eb1d0; --ok: #6cc47d;
+          --j-key: #8eb1d0; --j-str: #9fd39a; --j-num: #f0a63a; --j-lit: #d7a3e6; --j-bg: #120f0c; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg);
@@ -54,6 +56,13 @@ td.t { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--mut
 .ok { color: var(--ok); } .bad { color: var(--crit); }
 code { font: 12px ui-monospace, monospace; }
 pre { margin: 6px 0 0; font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; word-break: break-all; }
+.json { position: relative; margin-top: 6px; }
+.json pre { margin: 0; padding: 10px 12px; background: var(--j-bg); border: 1px solid var(--line);
+            border-radius: 6px; cursor: text; }
+.json .copy { position: absolute; top: 6px; right: 6px; font-size: 12px; padding: 2px 8px; opacity: .8; }
+.json .copy:hover, .json .copy:focus-visible { opacity: 1; }
+.j-key { color: var(--j-key); } .j-str { color: var(--j-str); } .j-num { color: var(--j-num); }
+.j-lit { color: var(--j-lit); font-weight: 600; }
 button, select, input { font: inherit; color: var(--fg); background: var(--card);
                         border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
 button { cursor: pointer; }
@@ -144,8 +153,7 @@ h2 { flex-wrap: wrap; }
   <tbody id="sources"></tbody></table>
 
   <h2>Events <span class="sp"></span>
-    <select id="f-sev"><option value="">all severities</option><option>critical</option><option>warning</option><option>info</option></select>
-    <label class="muted"><input type="checkbox" id="f-open" checked> open only</label>
+    <span class="filters"></span>
     <button id="ack-all">Acknowledge shown</button>
   </h2>
   <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
@@ -267,11 +275,56 @@ function eventsFor(r, extraIds) {
     (ids.has(e.resource_id) || (!e.resource_id && e.resource_name === r.name)));
 }
 
+// Pretty JSON with its keys, strings, numbers and literals colored, and a
+// button that copies it.
+function jsonBlock(v) {
+  const text = JSON.stringify(v, null, 2);
+  const html = esc(text).replace(
+    /(&quot;(?:[^&\\]|\\.|&(?!quot;))*&quot;)(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g,
+    (m, str, colon, lit) => str ? `<span class="${colon ? "j-key" : "j-str"}">${str}</span>${colon || ""}`
+      : lit ? `<span class="j-lit">${m}</span>` : `<span class="j-num">${m}</span>`);
+  return `<div class="json"><button class="copy" data-copy title="Copy JSON">Copy</button><pre>${html}</pre></div>`;
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return; } catch (_) { /* not a secure context */ }
+  const t = document.createElement("textarea");
+  t.value = text;
+  document.body.append(t);
+  t.select();
+  document.execCommand("copy");
+  t.remove();
+}
+
+// The severity and "open only" filters, shared by every events table and
+// kept across visits.
+const filt = (() => {
+  try { return {sev: "", open: true, ...JSON.parse(localStorage.getItem("maoline.filter") || "{}")}; }
+  catch (_) { return {sev: "", open: true}; }
+})();
+const SEV_CHOICES = [["", "all severities"], ["warning+", "warning and up"], ["critical", "critical"], ["warning", "warning"], ["info", "info"]];
+function filterControls() {
+  return `<select class="f-sev" aria-label="Severity">${SEV_CHOICES.map(([v, l]) =>
+    `<option value="${v}"${filt.sev === v ? " selected" : ""}>${l}</option>`).join("")}</select>
+    <label class="muted"><input type="checkbox" class="f-open"${filt.open ? " checked" : ""}> open only</label>`;
+}
+function filtered(evs) {
+  return evs.filter((e) => (!filt.open || !e.acked) && (
+    !filt.sev || (filt.sev === "warning+" ? SEVS[e.severity] >= SEVS.warning : e.severity === filt.sev)));
+}
+document.addEventListener("change", (ev) => {
+  if (ev.target.matches(".f-sev")) filt.sev = ev.target.value;
+  else if (ev.target.matches(".f-open")) filt.open = ev.target.checked;
+  else return;
+  try { localStorage.setItem("maoline.filter", JSON.stringify(filt)); } catch (_) { /* private mode */ }
+  render();
+});
+
 function eventRows(evs) {
   return evs.map((e) => {
-    const detail = open.has(e.id) ? `<pre>${esc(JSON.stringify({
+    const detail = open.has(e.id) ? jsonBlock({
       id: e.id, kind: e.kind, resource: e.resource_id, name: e.resource_name, actor: e.actor,
-      occurred_at: e.occurred_at, observed_at: e.observed_at, in_maintenance: e.in_maintenance, actions: e.actions, details: e.details}, null, 2))}</pre>` : "";
+      occurred_at: e.occurred_at, observed_at: e.observed_at, in_maintenance: e.in_maintenance, actions: e.actions, details: e.details}) : "";
     const acts = (e.actions || []).map((a) =>
       `<span class="tag ${a.ok ? "" : "failed"}" title="${esc(a.detail + (a.error ? " — " + a.error : ""))}">${a.ok ? "✓" : "✗"} ${esc(a.rule)}: ${esc(a.action)}</span>`).join("");
     return `<tr class="ev ${e.acked ? "acked" : ""}" data-id="${esc(e.id)}">
@@ -344,9 +397,9 @@ function renderHost(source, id) {
       ${vols.map((v) => `<tr><td>${esc(v.name)}<br><code class="muted">${esc(v.id)}</code></td><td>${esc(v.state)}</td>
         <td>${esc((v.facts || {}).size || "")}</td><td class="hide-sm">${esc((v.facts || {}).type || "")}</td>
         <td class="hide-sm"><code>${esc((v.facts || {}).devices || "")}</code></td></tr>`).join("")}</tbody></table>` : ""}
-    <h2>Events</h2>
+    <h2>Events <span class="sp"></span>${filterControls()}</h2>
     <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
-    <tbody>${eventRows(evs) || `<tr><td colspan="5" class="muted">Nothing happened to this host since maoline started watching it.</td></tr>`}</tbody></table>`;
+    <tbody>${eventRows(filtered(evs)) || `<tr><td colspan="5" class="muted">${evs.length ? "No event matches the filter." : "Nothing happened to this host since maoline started watching it."}</td></tr>`}</tbody></table>`;
 }
 
 function renderSource(name) {
@@ -390,9 +443,9 @@ function renderSource(name) {
         return `<tr><td>${esc(r.name)}<br><code class="muted">${esc(r.id)}</code></td><td>${esc(r.kind || "")}</td>
         <td class="${goodState(r.state) ? "ok" : ""}">${esc(r.state)}</td>
         <td class="hide-sm">${esc(factLine(r))}${owners.length ? ` ${owners.map((o) => `<a class="host" href="${hostHref(o)}">${esc(o.name)}</a>`).join(", ")}` : ""}</td></tr>`; }).join("")}</tbody></table>` : ""}
-    <h2>Events</h2>
+    <h2>Events <span class="sp"></span>${filterControls()}</h2>
     <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
-    <tbody>${eventRows(evs) || `<tr><td colspan="5" class="muted">Nothing happened on this source since maoline started watching it.</td></tr>`}</tbody></table>`;
+    <tbody>${eventRows(filtered(evs)) || `<tr><td colspan="5" class="muted">${evs.length ? "No event matches the filter." : "Nothing happened on this source since maoline started watching it."}</td></tr>`}</tbody></table>`;
 }
 
 function route() {
@@ -462,8 +515,9 @@ function renderPage() {
      <td>${esc(s.ok ? s.summary : s.last_error)}</td>
      <td class="hide-sm">${lastEvent(state.events.filter((e) => e.source === name))}</td></tr>`).join("") ||
     `<tr><td colspan="6" class="muted">No source has run yet.</td></tr>`;
-  const sev = $("f-sev").value, onlyOpen = $("f-open").checked;
-  const evs = state.events.filter((e) => (!sev || e.severity === sev) && (!onlyOpen || !e.acked));
+  const fc = document.querySelector("#main-view .filters");
+  if (!fc.firstChild) fc.innerHTML = filterControls();
+  const evs = filtered(state.events);
   $("events").innerHTML = eventRows(evs) || `<tr><td colspan="5" class="muted">Nothing to see. Suspiciously quiet.</td></tr>`;
   $("windows").innerHTML = state.maintenance.map((x) =>
     `<tr><td><code>${esc(x.id)}</code></td><td class="t" title="${esc(x.until)}">${when(x.until)}</td>
@@ -491,6 +545,15 @@ document.addEventListener("click", async (ev) => {
   const go = ev.target.closest("tr.go");
   if (go) { follow(ev, go); return; }
   if (ev.target.closest("a")) return;
+  const cp = ev.target.closest("button[data-copy]");
+  if (cp) {
+    await copyText(cp.nextElementSibling.textContent);
+    cp.textContent = "Copied";
+    setTimeout(() => { cp.textContent = "Copy"; }, 1500);
+    return;
+  }
+  // Selecting text in the JSON does not close it.
+  if (ev.target.closest(".json")) return;
   const b = ev.target.closest("button, tr.ev");
   if (!b) return;
   try {
@@ -499,7 +562,7 @@ document.addEventListener("click", async (ev) => {
     if (b.dataset.rmwindow) { await api("DELETE", "/api/maintenance/" + encodeURIComponent(b.dataset.rmwindow)); return load(); }
     if (b.dataset.newwindow !== undefined) { openWindowDialog({source: b.dataset.source, resource: b.dataset.resource}); return; }
     if (b.id === "ack-all") {
-      const ids = [...document.querySelectorAll("button[data-ack]")].map((x) => x.dataset.ack);
+      const ids = [...document.querySelectorAll("#events button[data-ack]")].map((x) => x.dataset.ack);
       if (ids.length && await ask(`Acknowledge ${ids.length} event${ids.length === 1 ? "" : "s"}?`, "Acknowledge")) { await api("POST", "/api/ack", {ids}); load(); }
       return;
     }
@@ -527,8 +590,6 @@ $("mw-form").addEventListener("submit", async (ev) => {
 $("mw-cancel").addEventListener("click", () => $("mw-dialog").close());
 $("mw-kinds").addEventListener("input", suggestKinds);
 window.addEventListener("hashchange", () => { if (state) { route(); window.scrollTo(0, 0); } });
-$("f-sev").addEventListener("change", render);
-$("f-open").addEventListener("change", render);
 load();
 setInterval(load, 15000);
 

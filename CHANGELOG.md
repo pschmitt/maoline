@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Dashboard: an event's JSON is syntax colored and has a Copy button, and
+  host and source pages get the severity and "open only" filters of the
+  overview, with a new "warning and up" choice; the filter is shared by all
+  pages and kept in the browser.
 - OCI: audit events about a console connection or console history are
   reported on its instance (id and name), not on the console resource, so a
   rule's `{resource_name}` is the host. Before, a LUKS hold for a console

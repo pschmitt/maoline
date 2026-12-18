@@ -17,6 +17,12 @@ and a whole row in the hosts and sources tables is clickable: a click
 anywhere in it, or Enter on the focused row, opens the page, while links and
 buttons inside a row keep their own action.
 
+Every events table (overview, host and source pages) has the same filters:
+a severity (all, warning and up, or one severity) and "open only". The
+choice is shared by the pages and kept in the browser. A click on an event
+shows its JSON, colored, with a Copy button; selecting text in it does not
+close it.
+
 "New maintenance window" opens a form (on the overview, and on host and
 source pages, where it is prefilled with that host and its source). Source,
 resource and kind fields suggest what maoline knows: the configured sources,
