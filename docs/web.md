@@ -56,6 +56,10 @@ resource and kind fields suggest what maoline knows: the configured sources,
 the watched resources by id and name, and the event kinds seen so far (with
 their `prefix.*` globs), so the lists follow your setup.
 
+On a phone (under 700 px) every events table turns into cards: time,
+severity and buttons on top, what happened below at full width; columns
+that do not fit are dropped and long ids wrap instead of widening the page.
+
 The dashboard is a progressive web app: browsers offer to install it, and
 its service worker shows a short notice when the server cannot be reached
 (it caches nothing). Provider marks: OpenStack from

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Dashboard: fits phones. Events become cards instead of a table that was
+  twice the screen wide (rule tags and button columns did not wrap), long
+  ids wrap, and form fields use 16 px so iOS does not zoom in.
 - Dashboard: "Hide" hides events like one (same source, kind, action and
   resource) for the browser tab's session, with a count, "show" and
   "unhide all" next to the filters.

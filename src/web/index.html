@@ -125,8 +125,30 @@ h2 { flex-wrap: wrap; }
   .hide-sm { display: none; }
   main { padding: 12px 10px 32px; }
   header { padding: 8px 12px; }
-  th, td { padding: 6px 7px; }
+  th, td { padding: 6px 7px; overflow-wrap: anywhere; }
   .tiles { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .tile .n { font-size: 24px; }
+  /* iOS zooms into form fields under 16px. */
+  select, input { font-size: 16px; }
+  h2 { margin-top: 20px; }
+  /* Events become cards: when, severity and the buttons on top, what
+     happened below at full width. */
+  table.evt, table.evt tbody { display: block; }
+  table.evt thead { display: none; }
+  table.evt tr.ev { display: grid; grid-template-columns: auto 1fr auto; column-gap: 10px;
+                    align-items: start; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  table.evt tr.ev:last-child { border-bottom: 0; }
+  table.evt tr.ev td { border: 0; padding: 0; }
+  table.evt tr.ev td.t { grid-row: 1; grid-column: 1; }
+  table.evt tr.ev td.sev { grid-row: 1; grid-column: 2; }
+  table.evt tr.ev td.btns { grid-row: 1; grid-column: 3; }
+  table.evt tr.ev td.what { grid-row: 2; grid-column: 1 / -1; padding-top: 4px; min-width: 0; }
+  table.evt tr.member { padding-left: 22px; }
+  table.evt tr.member td:first-child { padding-left: 0; }
+  .tag { white-space: normal; display: inline-block; margin: 2px 4px 0 0; border-radius: 6px; }
+  td.btns button { padding: 3px 8px; }
+  .facts { grid-template-columns: 1fr; gap: 0 0; }
+  .facts dd { margin-bottom: 6px; }
 }
 </style>
 </head>
@@ -166,7 +188,7 @@ h2 { flex-wrap: wrap; }
   <div id="crit-section" hidden>
     <h2 class="sev critical">Open critical events <span class="sp"></span>
       <button id="ack-crit">Acknowledge all</button></h2>
-    <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
+    <table class="evt"><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
     <tbody id="crit-events"></tbody></table>
   </div>
 
@@ -188,7 +210,7 @@ h2 { flex-wrap: wrap; }
     <span class="filters"></span>
     <button id="ack-all">Acknowledge shown</button>
   </h2>
-  <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
+  <table class="evt"><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
   <tbody id="events"></tbody></table>
 </div>
   <p class="muted" id="foot"></p>
@@ -521,7 +543,7 @@ function renderHost(source, id) {
         <td>${esc((v.facts || {}).size || "")}</td><td class="hide-sm">${esc((v.facts || {}).type || "")}</td>
         <td class="hide-sm"><code>${esc((v.facts || {}).devices || "")}</code></td></tr>`).join("")}</tbody></table>` : ""}
     <h2 class="ev-head">Events <span class="sp"></span>${filterControls()}</h2>
-    <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
+    <table class="evt"><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
     <tbody>${eventRows(filtered(evs)) || `<tr><td colspan="5" class="muted">${evs.length ? "No event matches the filter." : "Nothing happened to this host since maoline started watching it."}</td></tr>`}</tbody></table>`;
 }
 
@@ -567,7 +589,7 @@ function renderSource(name) {
         <td class="${goodState(r.state) ? "ok" : ""}">${esc(r.state)}</td>
         <td class="hide-sm">${esc(factLine(r))}${owners.length ? ` ${owners.map((o) => `<a class="host" href="${hostHref(o)}">${esc(o.name)}</a>`).join(", ")}` : ""}</td></tr>`; }).join("")}</tbody></table>` : ""}
     <h2 class="ev-head">Events <span class="sp"></span>${filterControls()}</h2>
-    <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
+    <table class="evt"><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
     <tbody>${eventRows(filtered(evs)) || `<tr><td colspan="5" class="muted">${evs.length ? "No event matches the filter." : "Nothing happened on this source since maoline started watching it."}</td></tr>`}</tbody></table>`;
 }
 
