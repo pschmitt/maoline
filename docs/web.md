@@ -17,6 +17,10 @@ and a whole row in the hosts and sources tables is clickable: a click
 anywhere in it, or Enter on the focused row, opens the page, while links and
 buttons inside a row keep their own action.
 
+When critical events are open, the overview lists them right under the
+tiles, with an "Acknowledge all" for just those; the section is gone when
+there are none.
+
 The count tiles are links: an "open critical", "open warnings" or "open
 info" tile filters the page's events to that severity (open only) and
 scrolls to them, "events kept" shows all of them, and "sources ok" scrolls

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Dashboard: open critical events are listed at the top of the overview
+  (only when there are any), with their own "Acknowledge all".
 - Dashboard: the count tiles are clickable (and keyboard accessible): a
   severity tile filters the events to it and scrolls there, "sources ok"
   jumps to the sources.

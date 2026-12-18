@@ -39,6 +39,8 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 40px; }
 .tile .n { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .tile .l { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
 h2 { font-size: 15px; margin: 24px 0 8px; display: flex; align-items: center; gap: 10px; }
+h2.sev { font-size: 15px; text-transform: none; }
+#crit-section table { border-color: var(--crit); }
 h2 .sp { flex: 1; }
 table { width: 100%; border-collapse: collapse; background: var(--card);
         border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
@@ -144,6 +146,13 @@ h2 { flex-wrap: wrap; }
     <div class="tile go-tile" tabindex="0" role="button" data-sev="warning" title="Show the open warnings"><div class="n sev warning" id="n-warning">-</div><div class="l">open warnings</div></div>
     <div class="tile go-tile" tabindex="0" role="button" data-sev="info" title="Show the open info events"><div class="n sev info" id="n-info">-</div><div class="l">open info</div></div>
     <div class="tile go-tile" tabindex="0" role="button" data-jump="sources-head" title="Go to the sources"><div class="n" id="n-sources">-</div><div class="l">sources ok</div></div>
+  </div>
+
+  <div id="crit-section" hidden>
+    <h2 class="sev critical">Open critical events <span class="sp"></span>
+      <button id="ack-crit">Acknowledge all</button></h2>
+    <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
+    <tbody id="crit-events"></tbody></table>
   </div>
 
   <h2>Hosts</h2>
@@ -522,6 +531,11 @@ function renderPage() {
   if (!fc.firstChild) fc.innerHTML = filterControls();
   fc.querySelector(".f-sev").value = filt.sev;
   fc.querySelector(".f-open").checked = filt.open;
+  // Open critical events first, without a click; the section is gone
+  // when there are none.
+  const crit = state.events.filter((e) => !e.acked && e.severity === "critical");
+  $("crit-section").hidden = !crit.length;
+  $("crit-events").innerHTML = eventRows(crit);
   const evs = filtered(state.events);
   $("events").innerHTML = eventRows(evs) || `<tr><td colspan="5" class="muted">Nothing to see. Suspiciously quiet.</td></tr>`;
   $("windows").innerHTML = state.maintenance.map((x) =>
@@ -584,6 +598,11 @@ document.addEventListener("click", async (ev) => {
     if (b.dataset.unack) { await api("POST", "/api/unack", {ids: [b.dataset.unack]}); return load(); }
     if (b.dataset.rmwindow) { await api("DELETE", "/api/maintenance/" + encodeURIComponent(b.dataset.rmwindow)); return load(); }
     if (b.dataset.newwindow !== undefined) { openWindowDialog({source: b.dataset.source, resource: b.dataset.resource}); return; }
+    if (b.id === "ack-crit") {
+      const ids = [...document.querySelectorAll("#crit-events button[data-ack]")].map((x) => x.dataset.ack);
+      if (ids.length && await ask(`Acknowledge ${ids.length} critical event${ids.length === 1 ? "" : "s"}?`, "Acknowledge")) { await api("POST", "/api/ack", {ids}); load(); }
+      return;
+    }
     if (b.id === "ack-all") {
       const ids = [...document.querySelectorAll("#events button[data-ack]")].map((x) => x.dataset.ack);
       if (ids.length && await ask(`Acknowledge ${ids.length} event${ids.length === 1 ? "" : "s"}?`, "Acknowledge")) { await api("POST", "/api/ack", {ids}); load(); }
