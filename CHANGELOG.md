@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Dashboard: the count tiles are clickable (and keyboard accessible): a
+  severity tile filters the events to it and scrolls there, "sources ok"
+  jumps to the sources.
 - Dashboard: the maintenance windows come before the events on the
   overview, so the long events list ends the page.
 - Rules: new `trust` action that counts an event's actor as trusted, so

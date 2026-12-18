@@ -17,6 +17,11 @@ and a whole row in the hosts and sources tables is clickable: a click
 anywhere in it, or Enter on the focused row, opens the page, while links and
 buttons inside a row keep their own action.
 
+The count tiles are links: an "open critical", "open warnings" or "open
+info" tile filters the page's events to that severity (open only) and
+scrolls to them, "events kept" shows all of them, and "sources ok" scrolls
+to the sources.
+
 Every events table (overview, host and source pages) has the same filters:
 a severity (all, warning and up, or one severity) and "open only". The
 choice is shared by the pages and kept in the browser. A click on an event

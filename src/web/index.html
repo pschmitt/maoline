@@ -33,6 +33,9 @@ header button { background: transparent; color: #fff; border: 1px solid #ffffff8
 main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 40px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .tile { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+.go-tile { cursor: pointer; }
+.go-tile:hover, .go-tile:focus-visible { border-color: var(--muted); }
+.go-tile:focus-visible { outline: 2px solid var(--red); outline-offset: 1px; }
 .tile .n { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .tile .l { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
 h2 { font-size: 15px; margin: 24px 0 8px; display: flex; align-items: center; gap: 10px; }
@@ -137,10 +140,10 @@ h2 { flex-wrap: wrap; }
 <div id="source-view" hidden></div>
 <div id="main-view">
   <div class="tiles">
-    <div class="tile"><div class="n sev critical" id="n-critical">-</div><div class="l">open critical</div></div>
-    <div class="tile"><div class="n sev warning" id="n-warning">-</div><div class="l">open warnings</div></div>
-    <div class="tile"><div class="n sev info" id="n-info">-</div><div class="l">open info</div></div>
-    <div class="tile"><div class="n" id="n-sources">-</div><div class="l">sources ok</div></div>
+    <div class="tile go-tile" tabindex="0" role="button" data-sev="critical" title="Show the open critical events"><div class="n sev critical" id="n-critical">-</div><div class="l">open critical</div></div>
+    <div class="tile go-tile" tabindex="0" role="button" data-sev="warning" title="Show the open warnings"><div class="n sev warning" id="n-warning">-</div><div class="l">open warnings</div></div>
+    <div class="tile go-tile" tabindex="0" role="button" data-sev="info" title="Show the open info events"><div class="n sev info" id="n-info">-</div><div class="l">open info</div></div>
+    <div class="tile go-tile" tabindex="0" role="button" data-jump="sources-head" title="Go to the sources"><div class="n" id="n-sources">-</div><div class="l">sources ok</div></div>
   </div>
 
   <h2>Hosts</h2>
@@ -148,7 +151,7 @@ h2 { flex-wrap: wrap; }
     <th class="hide-sm">Zone</th><th>Open</th><th class="hide-sm">Last event</th></tr></thead>
   <tbody id="hosts"></tbody></table>
 
-  <h2>Sources</h2>
+  <h2 id="sources-head">Sources</h2>
   <table><thead><tr><th>Source</th><th>Type</th><th>State</th><th class="hide-sm">Last poll</th><th>Summary</th><th class="hide-sm">Last event</th></tr></thead>
   <tbody id="sources"></tbody></table>
 
@@ -157,7 +160,7 @@ h2 { flex-wrap: wrap; }
   <table><thead><tr><th>Id</th><th>Until</th><th>Matches</th><th>Reason</th><th></th></tr></thead>
   <tbody id="windows"></tbody></table>
 
-  <h2>Events <span class="sp"></span>
+  <h2 class="ev-head">Events <span class="sp"></span>
     <span class="filters"></span>
     <button id="ack-all">Acknowledge shown</button>
   </h2>
@@ -384,9 +387,9 @@ function renderHost(source, id) {
       <span class="muted">checked ${ago(lastPoll)}</span>
       <button class="primary" data-newwindow data-source="${esc(source)}" data-resource="${esc(r.name)}">New maintenance window</button></div>
     <div class="tiles">
-      <div class="tile"><div class="n sev critical">${evs.filter((e) => !e.acked && e.severity === "critical").length}</div><div class="l">open critical</div></div>
-      <div class="tile"><div class="n sev warning">${evs.filter((e) => !e.acked && e.severity === "warning").length}</div><div class="l">open warnings</div></div>
-      <div class="tile"><div class="n">${evs.length}</div><div class="l">events kept</div></div>
+      <div class="tile go-tile" tabindex="0" role="button" data-sev="critical"><div class="n sev critical">${evs.filter((e) => !e.acked && e.severity === "critical").length}</div><div class="l">open critical</div></div>
+      <div class="tile go-tile" tabindex="0" role="button" data-sev="warning"><div class="n sev warning">${evs.filter((e) => !e.acked && e.severity === "warning").length}</div><div class="l">open warnings</div></div>
+      <div class="tile go-tile" tabindex="0" role="button" data-sev=""><div class="n">${evs.length}</div><div class="l">events kept</div></div>
       <div class="tile"><div class="n">${moves.length}</div><div class="l">host moves</div></div>
     </div>
     <h2>Facts</h2>
@@ -397,7 +400,7 @@ function renderHost(source, id) {
       ${vols.map((v) => `<tr><td>${esc(v.name)}<br><code class="muted">${esc(v.id)}</code></td><td>${esc(v.state)}</td>
         <td>${esc((v.facts || {}).size || "")}</td><td class="hide-sm">${esc((v.facts || {}).type || "")}</td>
         <td class="hide-sm"><code>${esc((v.facts || {}).devices || "")}</code></td></tr>`).join("")}</tbody></table>` : ""}
-    <h2>Events <span class="sp"></span>${filterControls()}</h2>
+    <h2 class="ev-head">Events <span class="sp"></span>${filterControls()}</h2>
     <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
     <tbody>${eventRows(filtered(evs)) || `<tr><td colspan="5" class="muted">${evs.length ? "No event matches the filter." : "Nothing happened to this host since maoline started watching it."}</td></tr>`}</tbody></table>`;
 }
@@ -423,9 +426,9 @@ function renderSource(name) {
       <span class="muted">polled ${ago(s.last_poll)}</span>
       <button class="primary" data-newwindow data-source="${esc(name)}">New maintenance window</button></div>
     <div class="tiles">
-      <div class="tile"><div class="n sev critical">${evs.filter((e) => !e.acked && e.severity === "critical").length}</div><div class="l">open critical</div></div>
-      <div class="tile"><div class="n sev warning">${evs.filter((e) => !e.acked && e.severity === "warning").length}</div><div class="l">open warnings</div></div>
-      <div class="tile"><div class="n">${evs.length}</div><div class="l">events kept</div></div>
+      <div class="tile go-tile" tabindex="0" role="button" data-sev="critical"><div class="n sev critical">${evs.filter((e) => !e.acked && e.severity === "critical").length}</div><div class="l">open critical</div></div>
+      <div class="tile go-tile" tabindex="0" role="button" data-sev="warning"><div class="n sev warning">${evs.filter((e) => !e.acked && e.severity === "warning").length}</div><div class="l">open warnings</div></div>
+      <div class="tile go-tile" tabindex="0" role="button" data-sev=""><div class="n">${evs.length}</div><div class="l">events kept</div></div>
       <div class="tile"><div class="n">${res.length}</div><div class="l">resources</div></div>
     </div>
     <h2>Status</h2>
@@ -443,7 +446,7 @@ function renderSource(name) {
         return `<tr><td>${esc(r.name)}<br><code class="muted">${esc(r.id)}</code></td><td>${esc(r.kind || "")}</td>
         <td class="${goodState(r.state) ? "ok" : ""}">${esc(r.state)}</td>
         <td class="hide-sm">${esc(factLine(r))}${owners.length ? ` ${owners.map((o) => `<a class="host" href="${hostHref(o)}">${esc(o.name)}</a>`).join(", ")}` : ""}</td></tr>`; }).join("")}</tbody></table>` : ""}
-    <h2>Events <span class="sp"></span>${filterControls()}</h2>
+    <h2 class="ev-head">Events <span class="sp"></span>${filterControls()}</h2>
     <table><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
     <tbody>${eventRows(filtered(evs)) || `<tr><td colspan="5" class="muted">${evs.length ? "No event matches the filter." : "Nothing happened on this source since maoline started watching it."}</td></tr>`}</tbody></table>`;
 }
@@ -517,6 +520,8 @@ function renderPage() {
     `<tr><td colspan="6" class="muted">No source has run yet.</td></tr>`;
   const fc = document.querySelector("#main-view .filters");
   if (!fc.firstChild) fc.innerHTML = filterControls();
+  fc.querySelector(".f-sev").value = filt.sev;
+  fc.querySelector(".f-open").checked = filt.open;
   const evs = filtered(state.events);
   $("events").innerHTML = eventRows(evs) || `<tr><td colspan="5" class="muted">Nothing to see. Suspiciously quiet.</td></tr>`;
   $("windows").innerHTML = state.maintenance.map((x) =>
@@ -529,6 +534,20 @@ function renderPage() {
   $("foot").textContent = `maoline ${state.version} · ${state.total_events} events kept · updated ${new Date().toLocaleTimeString()}`;
 }
 
+// The count tiles lead to what they count: a severity tile filters the
+// events of the page to it (open only) and scrolls there; "events kept"
+// shows them all, "sources ok" scrolls to the sources.
+function tile(t) {
+  const view = t.closest("#main-view, #host-view, #source-view");
+  if (t.dataset.jump) { $(t.dataset.jump).scrollIntoView({behavior: "smooth"}); return; }
+  filt.sev = t.dataset.sev;
+  filt.open = t.dataset.sev !== "";
+  try { localStorage.setItem("maoline.filter", JSON.stringify(filt)); } catch (_) { /* private mode */ }
+  render();
+  const head = view && view.querySelector(".ev-head");
+  if (head) head.scrollIntoView({behavior: "smooth"});
+}
+
 // A whole row is a link: a click anywhere in it (outside links and buttons,
 // which do their own thing) or Enter on the focused row follows it.
 function follow(ev, row) {
@@ -537,11 +556,15 @@ function follow(ev, row) {
   return true;
 }
 document.addEventListener("keydown", (ev) => {
+  const t = ev.target.closest && ev.target.closest(".go-tile");
+  if (t && ev.target === t && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); tile(t); return; }
   const row = ev.target.closest && ev.target.closest("tr.go");
   if (row && ev.target === row && ev.key === "Enter") { ev.preventDefault(); follow(ev, row); }
 });
 
 document.addEventListener("click", async (ev) => {
+  const gt = ev.target.closest(".go-tile");
+  if (gt) { tile(gt); return; }
   const go = ev.target.closest("tr.go");
   if (go) { follow(ev, go); return; }
   if (ev.target.closest("a")) return;
