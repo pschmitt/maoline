@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Dashboard: event kinds are colored (errors and losses red, recoveries
+  green, changes orange, new things blue).
 - Dashboard: fits phones. Events become cards instead of a table that was
   twice the screen wide (rule tags and button columns did not wrap), long
   ids wrap, and form fields use 16 px so iOS does not zoom in.

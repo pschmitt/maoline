@@ -81,6 +81,8 @@ tr.hid td { opacity: .45; }
 td.btns { white-space: nowrap; }
 .hide-btn { color: var(--muted); margin-left: 4px; }
 button.linkish { border: 0; background: none; padding: 0 2px; color: var(--muted); text-decoration: underline; }
+code.kind.k-bad { color: var(--crit); } code.kind.k-ok { color: var(--ok); }
+code.kind.k-warn { color: var(--warn); } code.kind.k-new { color: var(--info); }
 .caret { color: var(--muted); display: inline-block; width: 1em; }
 .mono { font-family: ui-monospace, monospace; font-size: 12px; }
 button, select, input { font: inherit; color: var(--fg); background: var(--card);
@@ -433,6 +435,17 @@ function summaryHtml(e, actorLabel) {
   return out + esc(String(e.summary || "").slice(last));
 }
 
+// An event kind, colored by what it means: broken or gone, back to normal,
+// changed, new; the rest (audit.event, instance.action) stays neutral.
+function kindClass(kind) {
+  if (/(\.error|\.failed|_gone|\.gone|\.public|\.shrunk|_suspected|unclean_reboot)$/.test(kind)) return "k-bad";
+  if (/\.recovered$/.test(kind)) return "k-ok";
+  if (/(_changed|\.maintenance|\.reboot|\.clock_jump)$/.test(kind)) return "k-warn";
+  if (/(\.new|_new|_created)$/.test(kind)) return "k-new";
+  return "";
+}
+const kindTag = (kind) => `<code class="kind ${kindClass(kind)}">${esc(kind)}</code>`;
+
 function eventRow(e, member) {
   const detail = open.has(e.id) ? jsonBlock({
     id: e.id, kind: e.kind, resource: e.resource_id, name: e.resource_name, actor: e.actor,
@@ -443,7 +456,7 @@ function eventRow(e, member) {
     <td class="t" title="${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}</td>
     <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
     <td class="hide-sm">${provCell(e.source)}</td>
-    <td class="what"><code>${esc(e.kind)}</code>${e.in_maintenance ? '<span class="tag">maintenance</span>' : ""}${acts}<br>${summaryHtml(e)}${detail}</td>
+    <td class="what">${kindTag(e.kind)}${e.in_maintenance ? '<span class="tag">maintenance</span>' : ""}${acts}<br>${summaryHtml(e)}${detail}</td>
     <td class="btns">${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}${member ? "" : hideButton(e)}</td></tr>`;
 }
 
@@ -475,7 +488,7 @@ function eventRows(evs) {
       <td class="t" title="${esc(oldest.observed_at)} – ${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}<br><span class="muted">since ${ago(oldest.occurred_at || oldest.observed_at)}</span></td>
       <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
       <td class="hide-sm">${provCell(e.source)}</td>
-      <td class="what"><span class="caret">${isOpen ? "▾" : "▸"}</span> <code>${esc(e.kind)}</code><span class="count">×${r.evs.length}</span><br>${summary}</td>
+      <td class="what"><span class="caret">${isOpen ? "▾" : "▸"}</span> ${kindTag(e.kind)}<span class="count">×${r.evs.length}</span><br>${summary}</td>
       <td class="btns">${e.acked ? `<button data-unackmany="${esc(ids)}">Reopen all</button>` : `<button data-ackmany="${esc(ids)}">Ack all</button>`}${hideButton(e)}</td></tr>`;
     return head + (isOpen ? r.evs.map((x) => eventRow(x, true)).join("") : "");
   }).join("");

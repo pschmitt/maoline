@@ -26,6 +26,12 @@ info" tile filters the page's events to that severity (open only) and
 scrolls to them, "events kept" shows all of them, and "sources ok" scrolls
 to the sources.
 
+Event kinds are colored by what they mean: red when something broke or is
+gone (`source.error`, `rule.failed`, `*.gone`, `bucket.public`,
+`bucket.shrunk`, a suspected clone), green when it is back
+(`source.recovered`), orange for changes, blue for new things; the rest
+(`audit.event`, `instance.action`) stays neutral.
+
 An event's summary is highlighted from its own fields: the action (an OCI
 audit event name, an OpenStack instance action), the resource (a link to
 its page when it is a watched host), the actor, and `(failed)`. Long OCIDs
