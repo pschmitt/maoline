@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Dashboard: the maintenance windows come before the events on the
+  overview, so the long events list ends the page.
 - Rules: new `trust` action that counts an event's actor as trusted, so
   later rules with `trusted_actor = false` (a LUKS hold, a page) skip it;
   with `actors` it allowlists people or automation across sources.
