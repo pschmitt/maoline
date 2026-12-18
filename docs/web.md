@@ -31,6 +31,13 @@ audit event name, an OpenStack instance action), the resource (a link to
 its page when it is a watched host), the actor, and `(failed)`. Long OCIDs
 are shortened to `ocid1.<type>.…<last 6>`, the full id on hover.
 
+Events in a row that are the same thing again (same source, kind, action,
+resource, severity and state; only the actor may differ, as with a
+provider's rotating principals) collapse into one row with a count, the
+time span and the number of actors. A click expands it to the single
+events; "Ack all" acknowledges the whole run. Events on which a rule acted
+are never folded.
+
 Every events table (overview, host and source pages) has the same filters:
 a severity (all, warning and up, or one severity) and "open only". The
 choice is shared by the pages and kept in the browser. A click on an event

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Dashboard: runs of the same event (e.g. Oracle's `SummarizeMetricsData`
+  every few minutes) collapse into one expandable row with a count and an
+  "Ack all".
 - Dashboard: event summaries highlight the action, the resource (linked
   when it is a watched host), the actor and failures, and shorten long OCIDs
   (full id on hover).

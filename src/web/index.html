@@ -73,6 +73,11 @@ pre { margin: 6px 0 0; font: 12px/1.4 ui-monospace, monospace; white-space: pre-
 .h-actor { color: var(--j-str); }
 .h-id { font: 12px ui-monospace, monospace; color: var(--muted); }
 .h-bad { color: var(--crit); font-weight: 600; }
+tr.member td:first-child { padding-left: 22px; }
+tr.member td { background: color-mix(in srgb, var(--line) 18%, transparent); }
+.count { font-size: 11px; font-weight: 700; border-radius: 9px; padding: 0 7px; margin-left: 6px;
+         background: var(--line); }
+.caret { color: var(--muted); display: inline-block; width: 1em; }
 .mono { font-family: ui-monospace, monospace; font-size: 12px; }
 button, select, input { font: inherit; color: var(--fg); background: var(--card);
                         border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
@@ -346,7 +351,7 @@ function shortId(id) {
   const m = id.match(/^ocid1\.([a-z0-9]+)\./);
   return m && id.length > 30 ? `ocid1.${m[1]}.…${id.slice(-6)}` : id;
 }
-function summaryHtml(e) {
+function summaryHtml(e, actorLabel) {
   const d = e.details && typeof e.details === "object" ? e.details : {};
   const host = e.resource_id && allResources().find((r) => r.source === e.source && r.id === e.resource_id && hostKinds.has(r.kind || "server"));
   const marks = new Map();
@@ -362,6 +367,7 @@ function summaryHtml(e) {
   const re = new RegExp([...alts, OCID.source, "\\(failed\\)"].join("|"), "g");
   const piece = (text) => {
     const cls = marks.get(text) || (text === "(failed)" ? "h-bad" : "h-id");
+    if (cls === "h-actor" && actorLabel) return `<span class="h-actor">${esc(actorLabel)}</span>`;
     const short = shortId(text);
     const inner = short === text ? esc(text) : `<span title="${esc(text)}">${esc(short)}</span>`;
     const mono = short !== text && cls !== "h-id" ? " mono" : "";
@@ -377,19 +383,51 @@ function summaryHtml(e) {
   return out + esc(String(e.summary || "").slice(last));
 }
 
+function eventRow(e, member) {
+  const detail = open.has(e.id) ? jsonBlock({
+    id: e.id, kind: e.kind, resource: e.resource_id, name: e.resource_name, actor: e.actor,
+    occurred_at: e.occurred_at, observed_at: e.observed_at, in_maintenance: e.in_maintenance, actions: e.actions, details: e.details}) : "";
+  const acts = (e.actions || []).map((a) =>
+    `<span class="tag ${a.ok ? "" : "failed"}" title="${esc(a.detail + (a.error ? " — " + a.error : ""))}">${a.ok ? "✓" : "✗"} ${esc(a.rule)}: ${esc(a.action)}</span>`).join("");
+  return `<tr class="ev ${e.acked ? "acked" : ""}${member ? " member" : ""}" data-id="${esc(e.id)}">
+    <td class="t" title="${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}</td>
+    <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
+    <td class="hide-sm">${provCell(e.source)}</td>
+    <td class="what"><code>${esc(e.kind)}</code>${e.in_maintenance ? '<span class="tag">maintenance</span>' : ""}${acts}<br>${summaryHtml(e)}${detail}</td>
+    <td>${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}</td></tr>`;
+}
+
+// Events in a row that are the same thing again (same source, kind,
+// action, resource, severity and state; the actor may differ, e.g. a
+// provider's rotating principals) collapse into one row.
+const openGroups = new Set();
+function groupKey(e) {
+  const d = e.details && typeof e.details === "object" ? e.details : {};
+  return [e.source, e.kind, d.event_name || d.action || "", e.resource_id || e.resource_name || "",
+    e.severity, e.acked ? 1 : 0, e.in_maintenance ? 1 : 0, (e.actions || []).length ? e.id : ""].join("|");
+}
 function eventRows(evs) {
-  return evs.map((e) => {
-    const detail = open.has(e.id) ? jsonBlock({
-      id: e.id, kind: e.kind, resource: e.resource_id, name: e.resource_name, actor: e.actor,
-      occurred_at: e.occurred_at, observed_at: e.observed_at, in_maintenance: e.in_maintenance, actions: e.actions, details: e.details}) : "";
-    const acts = (e.actions || []).map((a) =>
-      `<span class="tag ${a.ok ? "" : "failed"}" title="${esc(a.detail + (a.error ? " — " + a.error : ""))}">${a.ok ? "✓" : "✗"} ${esc(a.rule)}: ${esc(a.action)}</span>`).join("");
-    return `<tr class="ev ${e.acked ? "acked" : ""}" data-id="${esc(e.id)}">
-      <td class="t" title="${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}</td>
+  const runs = [];
+  for (const e of evs) {
+    const k = groupKey(e);
+    const last = runs[runs.length - 1];
+    if (last && last.key === k) last.evs.push(e); else runs.push({key: k, evs: [e]});
+  }
+  return runs.map((r) => {
+    if (r.evs.length === 1) return eventRow(r.evs[0]);
+    const [e, oldest] = [r.evs[0], r.evs[r.evs.length - 1]];
+    const actors = new Set(r.evs.map((x) => x.actor || ""));
+    const gid = r.key + "|" + oldest.id;
+    const isOpen = openGroups.has(gid);
+    const ids = r.evs.map((x) => x.id).join(",");
+    const summary = summaryHtml(e, actors.size > 1 ? `${actors.size} actors` : "");
+    const head = `<tr class="ev grp ${e.acked ? "acked" : ""}" data-grp="${esc(gid)}" title="${isOpen ? "Collapse" : "Expand"}">
+      <td class="t" title="${esc(oldest.observed_at)} – ${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}<br><span class="muted">since ${ago(oldest.occurred_at || oldest.observed_at)}</span></td>
       <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
       <td class="hide-sm">${provCell(e.source)}</td>
-      <td class="what"><code>${esc(e.kind)}</code>${e.in_maintenance ? '<span class="tag">maintenance</span>' : ""}${acts}<br>${summaryHtml(e)}${detail}</td>
-      <td>${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}</td></tr>`;
+      <td class="what"><span class="caret">${isOpen ? "▾" : "▸"}</span> <code>${esc(e.kind)}</code><span class="count">×${r.evs.length}</span><br>${summary}</td>
+      <td>${e.acked ? `<button data-unackmany="${esc(ids)}">Reopen all</button>` : `<button data-ackmany="${esc(ids)}">Ack all</button>`}</td></tr>`;
+    return head + (isOpen ? r.evs.map((x) => eventRow(x, true)).join("") : "");
   }).join("");
 }
 
@@ -640,20 +678,28 @@ document.addEventListener("click", async (ev) => {
   if (!b) return;
   try {
     if (b.dataset.ack) { await api("POST", "/api/ack", {ids: [b.dataset.ack]}); return load(); }
+    if (b.dataset.ackmany) { await api("POST", "/api/ack", {ids: b.dataset.ackmany.split(",")}); return load(); }
+    if (b.dataset.unackmany) { await api("POST", "/api/unack", {ids: b.dataset.unackmany.split(",")}); return load(); }
     if (b.dataset.unack) { await api("POST", "/api/unack", {ids: [b.dataset.unack]}); return load(); }
     if (b.dataset.rmwindow) { await api("DELETE", "/api/maintenance/" + encodeURIComponent(b.dataset.rmwindow)); return load(); }
     if (b.dataset.newwindow !== undefined) { openWindowDialog({source: b.dataset.source, resource: b.dataset.resource}); return; }
     if (b.id === "ack-crit") {
-      const ids = [...document.querySelectorAll("#crit-events button[data-ack]")].map((x) => x.dataset.ack);
+      const ids = [...new Set([...document.querySelectorAll("#crit-events button[data-ack], #crit-events button[data-ackmany]")].flatMap((x) => (x.dataset.ack || x.dataset.ackmany).split(",")))];
       if (ids.length && await ask(`Acknowledge ${ids.length} critical event${ids.length === 1 ? "" : "s"}?`, "Acknowledge")) { await api("POST", "/api/ack", {ids}); load(); }
       return;
     }
     if (b.id === "ack-all") {
-      const ids = [...document.querySelectorAll("#events button[data-ack]")].map((x) => x.dataset.ack);
+      const ids = [...new Set([...document.querySelectorAll("#events button[data-ack], #events button[data-ackmany]")].flatMap((x) => (x.dataset.ack || x.dataset.ackmany).split(",")))];
       if (ids.length && await ask(`Acknowledge ${ids.length} event${ids.length === 1 ? "" : "s"}?`, "Acknowledge")) { await api("POST", "/api/ack", {ids}); load(); }
       return;
     }
     if (b.id === "logout") { await api("POST", "/auth/logout"); location.href = "/"; return; }
+    if (b.classList.contains("grp")) {
+      const g = b.dataset.grp;
+      openGroups.has(g) ? openGroups.delete(g) : openGroups.add(g);
+      render();
+      return;
+    }
     if (b.classList.contains("ev")) {
       const id = b.dataset.id;
       open.has(id) ? open.delete(id) : open.add(id);
