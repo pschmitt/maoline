@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Rules: new conditions `actors` (globs on who did it) and `hours` (daily
+  time windows such as `"22:45-01:00"`, with an optional `timezone`), e.g.
+  to drop the volume backups OCI's backup policy makes every night, but only
+  at that time.
 - Wasabi: a request that fails without an answer (connection or read
   timeout) is tried twice more before the poll fails, and a bucket size
   listing that breaks off keeps the last known size instead of failing the

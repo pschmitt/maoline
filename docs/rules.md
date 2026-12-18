@@ -38,6 +38,18 @@ kinds = ["bucket.shrunk"]
 resources = ["restic-*"]
 stop = true
 actions = [{ type = "severity", severity = "info" }, { type = "silence" }]
+
+# OCI's backup policy makes and expires volume backups every night at
+# 23:00 UTC, as Oracle itself. Drop those, but only around that time.
+[[rule]]
+name = "oci auto-backups"
+sources = ["oci"]
+kinds = ["audit.event"]
+resources = ["Auto-backup for *"]
+actors = ["Oracle (no principal)"]
+hours = ["22:45-01:00"]
+timezone = "UTC"
+actions = [{ type = "ignore" }]
 ```
 
 ## Matching
@@ -53,6 +65,9 @@ everything.
 | `min_severity` | `info`, `warning` or `critical`, as earlier rules left it |
 | `in_maintenance` | `true`: only inside a maintenance window; `false`: only outside |
 | `trusted_actor` | `true`: only actions of trusted identities; `false`: only the others |
+| `actors` | Who did it (the event's `actor`), globs; an event without an actor does not match |
+| `hours` | Daily windows `HH:MM-HH:MM` the event happened in (its `occurred_at`, else when maoline saw it); a window may wrap midnight, the end is not included |
+| `timezone` | Time zone of `hours`, e.g. `UTC` or `Europe/Berlin`; the system's when not set. Names other than `UTC` need the system's time zone database |
 | `stop` | Once this rule matched, skip the rules after it |
 
 ## Actions

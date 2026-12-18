@@ -121,5 +121,5 @@ See [push](push.md): `token_file`, `min_interval_seconds` (30),
 ## `[[rule]]`
 
 See [rules](rules.md): `name`, the conditions `kinds`, `sources`,
-`resources`, `min_severity`, `in_maintenance`, `trusted_actor`, `stop`, and
-`actions`.
+`resources`, `min_severity`, `in_maintenance`, `trusted_actor`, `actors`,
+`hours` (with `timezone`), `stop`, and `actions`.

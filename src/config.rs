@@ -97,6 +97,17 @@ pub struct RuleConfig {
     /// Only events by a trusted (`true`) or untrusted (`false`) actor.
     #[serde(default)]
     pub trusted_actor: Option<bool>,
+    /// Actors (globs); empty: any actor. An event without an actor does
+    /// not match a list.
+    #[serde(default)]
+    pub actors: Vec<String>,
+    /// Daily time windows (`HH:MM-HH:MM`, may wrap midnight) the event
+    /// happened in; empty: any time.
+    #[serde(default)]
+    pub hours: Vec<String>,
+    /// Time zone of `hours` (IANA name); the system's when not set.
+    #[serde(default)]
+    pub timezone: Option<String>,
     /// Do not look at later rules once this one matched.
     #[serde(default)]
     pub stop: bool,
@@ -602,6 +613,12 @@ impl Config {
             }
             if r.actions.is_empty() {
                 bail!("rule {:?} has no actions", r.name);
+            }
+            for h in &r.hours {
+                crate::rules::parse_hours(h).with_context(|| format!("rule {:?}", r.name))?;
+            }
+            if let Some(tz) = &r.timezone {
+                crate::rules::time_zone(tz).with_context(|| format!("rule {:?}", r.name))?;
             }
             for a in &r.actions {
                 match a {

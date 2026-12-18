@@ -4,6 +4,11 @@
 
 use std::time::Duration;
 
+use anyhow::{Context, Result, bail};
+use jiff::Timestamp;
+use jiff::civil::Time;
+use jiff::tz::TimeZone;
+
 use crate::config::{ActionConfig, Config, RuleConfig};
 use crate::event::{ActionRecord, Event, Severity};
 use crate::maintenance::MaintenanceWindow;
@@ -56,6 +61,55 @@ fn any_glob(patterns: &[String], value: &str) -> bool {
     patterns.is_empty() || patterns.iter().any(|p| glob_match::glob_match(p, value))
 }
 
+/// A daily window `HH:MM-HH:MM`; the end is exclusive and may be before
+/// the start (the window wraps midnight).
+pub fn parse_hours(s: &str) -> Result<(Time, Time)> {
+    let (a, b) = s
+        .split_once('-')
+        .with_context(|| format!("hours {s:?}: expected HH:MM-HH:MM"))?;
+    let t = |x: &str| {
+        Time::strptime("%H:%M", x.trim()).with_context(|| format!("hours {s:?}: bad time {x:?}"))
+    };
+    let (from, to) = (t(a)?, t(b)?);
+    if from == to {
+        bail!("hours {s:?}: empty window");
+    }
+    Ok((from, to))
+}
+
+/// A time zone by IANA name. UTC needs no time zone database (a Nix build
+/// sandbox, a minimal container has none).
+pub fn time_zone(name: &str) -> Result<TimeZone> {
+    if matches!(name, "UTC" | "Etc/UTC") {
+        return Ok(TimeZone::UTC);
+    }
+    TimeZone::get(name).with_context(|| format!("time zone {name:?}"))
+}
+
+/// Whether `at` falls into one of the rule's daily windows.
+fn in_hours(r: &RuleConfig, at: Timestamp) -> bool {
+    if r.hours.is_empty() {
+        return true;
+    }
+    // Checked when the configuration is loaded.
+    let tz = r
+        .timezone
+        .as_deref()
+        .and_then(|n| time_zone(n).ok())
+        .unwrap_or_else(TimeZone::system);
+    let now = at.to_zoned(tz).time();
+    r.hours
+        .iter()
+        .filter_map(|h| parse_hours(h).ok())
+        .any(|(from, to)| {
+            if from < to {
+                from <= now && now < to
+            } else {
+                now >= from || now < to
+            }
+        })
+}
+
 fn matches(r: &RuleConfig, ev: &Event) -> bool {
     any_glob(&r.kinds, &ev.kind)
         && any_glob(&r.sources, &ev.source)
@@ -67,6 +121,8 @@ fn matches(r: &RuleConfig, ev: &Event) -> bool {
         && r.min_severity.is_none_or(|m| ev.severity >= m)
         && r.in_maintenance.is_none_or(|m| ev.in_maintenance == m)
         && r.trusted_actor.is_none_or(|t| ev.trusted_actor == t)
+        && (r.actors.is_empty() || ev.actor.as_deref().is_some_and(|a| any_glob(&r.actors, a)))
+        && in_hours(r, ev.occurred_at.unwrap_or(ev.observed_at))
 }
 
 /// Fill `{kind}`, `{resource_name}`, ... into one argument.
@@ -282,6 +338,52 @@ actions = [{ type = "severity", severity = "critical" }]
         let (e, out) = evaluate(&cfg.rule, b).unwrap();
         assert!(out.silenced);
         assert_eq!(e.severity, Severity::Info, "stop keeps later rules out");
+    }
+
+    #[test]
+    fn rules_match_actors_and_hours() {
+        let cfg = Config::parse(
+            r#"
+[[rule]]
+name = "nightly backups"
+kinds = ["audit.event"]
+resources = ["Auto-backup for *"]
+actors = ["Oracle (no principal)"]
+hours = ["22:45-00:30"]
+timezone = "UTC"
+actions = [{ type = "ignore" }]
+"#,
+        )
+        .unwrap();
+        let ev = |actor: Option<&str>, at: &str| {
+            let mut e = Event::new("oci", "audit.event", Severity::Warning, "k", "s".into())
+                .resource("ocid1.volumebackup.x", Some("Auto-backup for data"))
+                .occurred(Some(at.parse().unwrap()));
+            e.actor = actor.map(str::to_string);
+            e
+        };
+        let oracle = Some("Oracle (no principal)");
+        assert!(evaluate(&cfg.rule, ev(oracle, "2026-12-17T23:06:00Z")).is_none());
+        assert!(evaluate(&cfg.rule, ev(oracle, "2026-12-18T00:10:00Z")).is_none());
+        assert!(evaluate(&cfg.rule, ev(oracle, "2026-12-18T00:30:00Z")).is_some());
+        assert!(evaluate(&cfg.rule, ev(oracle, "2026-12-17T14:00:00Z")).is_some());
+        assert!(evaluate(&cfg.rule, ev(Some("mallory"), "2026-12-17T23:06:00Z")).is_some());
+        assert!(evaluate(&cfg.rule, ev(None, "2026-12-17T23:06:00Z")).is_some());
+    }
+
+    #[test]
+    fn rules_reject_bad_hours() {
+        for bad in [
+            r#"hours = ["23:00"]"#,
+            r#"hours = ["25:00-01:00"]"#,
+            r#"hours = ["01:00-01:00"]"#,
+            r#"hours = ["01:00-02:00"]
+timezone = "Nowhere/Atlantis""#,
+        ] {
+            let cfg =
+                format!("[[rule]]\nname = \"x\"\n{bad}\nactions = [{{ type = \"ignore\" }}]\n");
+            assert!(Config::parse(&cfg).is_err(), "{bad}");
+        }
     }
 
     #[test]
