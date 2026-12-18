@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- OCI: audit events about a console connection or console history are
+  reported on its instance (id and name), not on the console resource, so a
+  rule's `{resource_name}` is the host. Before, a LUKS hold for a console
+  connection got the connection's OCID and failed.
 - A rule action that fails (a command exits non-zero or times out) raises a
   critical `rule.failed` event, so it is notified instead of only marked ✗
   on the event that triggered it.

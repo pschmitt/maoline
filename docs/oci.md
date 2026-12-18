@@ -43,6 +43,7 @@ Allow group maoline to read instance-family in tenancy
 | Compute | `ListInstances` | `instance.new`, `instance.gone`, `instance.state_changed`, `instance.host_changed` (fault domain), `instance.maintenance` (reboot due) |
 | Compute | `ListInstanceMaintenanceEvents` | `instance.maintenance` |
 | Audit | `ListEvents` | `audit.event` |
+| Compute | `GetInstanceConsoleConnection`, `GetConsoleHistory` | the instance of a console audit event |
 
 If the maintenance events API is not available or not allowed, maoline
 skips it and keeps the rest.
@@ -66,6 +67,13 @@ Every write call (POST, PUT, DELETE, …) in the compartments becomes an
 | Without a principal (Oracle's own services) | warning |
 | Copying, exporting, attaching, console access or instance actions, by anyone else | critical |
 | Anything else, by anyone else | warning |
+
+A console connection or console history is a resource of its own, so its
+audit events would name it instead of the instance. maoline looks up its
+instance and reports the event on the instance (resource id and name; the
+console's id is in the details as `console`), so `instances`,
+`exclude_names` and rules such as a LUKS hold act on the right host. When
+the lookup fails, the event keeps the console's id.
 
 Audit events can arrive minutes late, so every poll reads the last
 `audit_overlap_minutes` (30) again and skips events it has seen.

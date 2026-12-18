@@ -134,7 +134,11 @@ impl Ctx<'_> {
         if !self.include_reads && matches!(method, "GET" | "HEAD" | "OPTIONS") {
             return None;
         }
-        let resource_id = str_field(data, "resourceId");
+        // A console connection or history counts as its instance (noted by
+        // `Oci::resolve_consoles`).
+        let instance = &ev["maolineInstance"];
+        let console = str_field(instance, "id").and(str_field(data, "resourceId"));
+        let resource_id = str_field(instance, "id").or(str_field(data, "resourceId"));
         if resource_id.is_some_and(|r| self.excluded_ids.contains(r)) {
             return None;
         }
@@ -169,7 +173,11 @@ impl Ctx<'_> {
         let actor = principal_name
             .or(principal_id)
             .unwrap_or("Oracle (no principal)");
-        let resource_name = str_field(data, "resourceName");
+        let resource_name = if console.is_some() {
+            str_field(instance, "name")
+        } else {
+            str_field(data, "resourceName")
+        };
         Some(
             Event::new(
                 self.source,
@@ -193,6 +201,7 @@ impl Ctx<'_> {
                 "request": data["request"],
                 "response_status": data["response"]["status"],
                 "compartment": data["compartmentName"],
+                "console": console,
             })),
         )
     }
@@ -566,8 +575,65 @@ impl Oci {
                 )?);
             }
         }
+        self.resolve_consoles(&iaas, prev, &mut obs);
         obs.audit_window_end = Some(now);
         Ok(obs)
+    }
+
+    /// Console connections and console histories are resources of their
+    /// own; note on their audit events which instance they belong to
+    /// (`maolineInstance`), so rules act on the instance. Only for events
+    /// not seen before; a lookup that fails leaves the event as it is.
+    fn resolve_consoles(&self, iaas: &str, prev: &OciState, obs: &mut Observed) {
+        let names: BTreeMap<&str, &str> = prev
+            .instances
+            .iter()
+            .map(|(id, s)| (id.as_str(), s.name.as_str()))
+            .chain(
+                obs.instances
+                    .iter()
+                    .map(|i| (i.id.as_str(), i.snap.name.as_str())),
+            )
+            .collect();
+        let mut found: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let mut notes = Vec::new();
+        for (n, ev) in obs.audit.iter().enumerate() {
+            if str_field(ev, "eventId").is_some_and(|id| prev.seen_audit.contains_key(id)) {
+                continue;
+            }
+            let Some(rid) = str_field(&ev["data"], "resourceId") else {
+                continue;
+            };
+            let Some(path) = console_path(rid) else {
+                continue;
+            };
+            let instance = found
+                .entry(rid.to_string())
+                .or_insert_with(|| {
+                    let url = url::Url::parse(&format!("{iaas}/{path}/{rid}")).ok()?;
+                    let (v, _) = self.get(&url).ok()?;
+                    str_field(&v, "instanceId").map(str::to_string)
+                })
+                .clone();
+            if let Some(id) = instance {
+                let name = names.get(id.as_str()).map(|s| (*s).to_string());
+                notes.push((n, json!({"id": id, "name": name})));
+            }
+        }
+        for (n, note) in notes {
+            obs.audit[n]["maolineInstance"] = note;
+        }
+    }
+}
+
+/// The API path of a console resource that belongs to an instance.
+fn console_path(resource_id: &str) -> Option<&'static str> {
+    if resource_id.starts_with("ocid1.instanceconsoleconnection.") {
+        Some("instanceConsoleConnections")
+    } else if resource_id.starts_with("ocid1.consolehistory.") {
+        Some("instanceConsoleHistories")
+    } else {
+        None
     }
 }
 
@@ -775,5 +841,60 @@ mod tests {
             },
         );
         assert!(ev.is_empty(), "{ev:?}");
+    }
+
+    #[test]
+    fn console_connection_counts_as_its_instance() {
+        let (_, st) = run(
+            &OciState::default(),
+            &Observed {
+                instances: vec![inst("i1", "RUNNING", "")],
+                ..Default::default()
+            },
+        );
+        let mut a = audit(
+            "a1",
+            "CreateInstanceConsoleConnection",
+            Some("stranger"),
+            "POST",
+        );
+        a["data"]["resourceId"] = json!("ocid1.instanceconsoleconnection.oc1..x");
+        a["data"]["resourceName"] = Value::Null;
+        a["maolineInstance"] = json!({"id": "i1", "name": "i1-name"});
+        let mut unresolved = audit(
+            "a2",
+            "CreateInstanceConsoleConnection",
+            Some("stranger"),
+            "POST",
+        );
+        unresolved["data"]["resourceId"] = json!("ocid1.instanceconsoleconnection.oc1..y");
+        unresolved["data"]["resourceName"] = Value::Null;
+        let (ev, _) = run(
+            &st,
+            &Observed {
+                instances: vec![inst("i1", "RUNNING", "")],
+                audit: vec![a, unresolved],
+                ..Default::default()
+            },
+        );
+        assert_eq!(ev.len(), 2, "{ev:?}");
+        assert_eq!(ev[0].resource_id.as_deref(), Some("i1"));
+        assert_eq!(ev[0].resource_name.as_deref(), Some("i1-name"));
+        assert_eq!(ev[0].severity, Severity::Critical);
+        assert_eq!(
+            ev[0].details["console"],
+            "ocid1.instanceconsoleconnection.oc1..x"
+        );
+        assert!(ev[0].summary.contains("on i1-name"), "{}", ev[0].summary);
+        assert_eq!(
+            ev[1].resource_id.as_deref(),
+            Some("ocid1.instanceconsoleconnection.oc1..y")
+        );
+        assert!(ev[1].details["console"].is_null());
+        assert_eq!(
+            console_path("ocid1.consolehistory.oc1..z"),
+            Some("instanceConsoleHistories")
+        );
+        assert_eq!(console_path("ocid1.instance.oc1..z"), None);
     }
 }
