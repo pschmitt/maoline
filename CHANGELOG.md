@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Rules: new `trust` action that counts an event's actor as trusted, so
+  later rules with `trusted_actor = false` (a LUKS hold, a page) skip it;
+  with `actors` it allowlists people or automation across sources.
 - Dashboard: an event's JSON is syntax colored and has a Copy button, and
   host and source pages get the severity and "open only" filters of the
   overview, with a new "warning and up" choice; the filter is shared by all

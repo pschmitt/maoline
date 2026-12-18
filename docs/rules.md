@@ -52,6 +52,32 @@ timezone = "UTC"
 actions = [{ type = "ignore" }]
 ```
 
+## Trusted actors
+
+Sources mark actions by identities you trust (`trusted_principal_ids` and
+friends for OCI, `trusted_user_ids` for OpenStack). A rule can trust more,
+across sources, by who did it:
+
+```toml
+# My own console sessions are not a compromise; keep them as info and out
+# of the hold rule below, which only acts on untrusted actors.
+[[rule]]
+name = "my sessions"
+actors = ["alice", "ci-*"]
+actions = [{ type = "trust" }, { type = "severity", severity = "info" }]
+
+[[rule]]
+name = "suspected compromise"
+trusted_actor = false
+min_severity = "critical"
+actions = [{ type = "command", command = ["luks-ssh-unlock", "hold", "{resource_name}"] }]
+```
+
+`actors` match the name the provider reports, and a name is not proof of
+identity: whoever can create users in the account can pick any name. Prefer
+the sources' id lists for what must not be spoofed, and keep `trust` rules
+narrow (`sources`, `kinds`).
+
 ## Matching
 
 Every condition that is set must match; one that is left out matches
@@ -76,6 +102,7 @@ everything.
 | --- | --- | --- |
 | `severity` | `severity` | Set the severity. Later rules see the new one. |
 | `ignore` | | Drop the event: not logged, not notified. |
+| `trust` | | Count the actor as trusted (`trusted_actor`). Later rules see it, so a rule with `trusted_actor = false` skips it. |
 | `silence` | | Log it, but do not send it to the notifiers that would get it by their `min_severity`. |
 | `notify` | `notifiers` | Send it to these notifiers (by `name`), whatever their `min_severity`. |
 | `command` | `command`, `timeout_seconds` (60) | Run a command. |

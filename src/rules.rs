@@ -156,6 +156,10 @@ pub fn evaluate(rules: &[RuleConfig], mut ev: Event) -> Option<(Event, Outcome)>
         for a in &r.actions {
             let (action, detail) = match a {
                 ActionConfig::Ignore => return None,
+                ActionConfig::Trust => {
+                    ev.trusted_actor = true;
+                    ("trust", ev.actor.clone().unwrap_or_default())
+                }
                 ActionConfig::Severity { severity } => {
                     let d = format!("{} → {severity}", ev.severity);
                     ev.severity = *severity;
@@ -410,6 +414,36 @@ actions = [{ type = "ignore" }]
         assert!(evaluate(&cfg.rule, ev(oracle, "2026-12-17T14:00:00Z")).is_some());
         assert!(evaluate(&cfg.rule, ev(Some("mallory"), "2026-12-17T23:06:00Z")).is_some());
         assert!(evaluate(&cfg.rule, ev(None, "2026-12-17T23:06:00Z")).is_some());
+    }
+
+    #[test]
+    fn trust_action_marks_actor_trusted() {
+        let cfg = Config::parse(
+            r#"
+[[rule]]
+name = "my own console sessions"
+actors = ["alice"]
+actions = [{ type = "trust" }, { type = "severity", severity = "info" }]
+
+[[rule]]
+name = "hold"
+trusted_actor = false
+actions = [{ type = "command", command = ["hold", "{resource_name}"] }]
+"#,
+        )
+        .unwrap();
+        let ev = |actor: &str| {
+            Event::new("oci", "audit.event", Severity::Critical, actor, "s".into())
+                .resource("i1", Some("web-01"))
+                .actor(Some(actor), false)
+        };
+        let (e, out) = evaluate(&cfg.rule, ev("alice")).unwrap();
+        assert!(e.trusted_actor);
+        assert_eq!(e.severity, Severity::Info);
+        assert!(out.commands.is_empty(), "trusted: no hold");
+        let (e, out) = evaluate(&cfg.rule, ev("mallory")).unwrap();
+        assert!(!e.trusted_actor);
+        assert_eq!(out.commands.len(), 1);
     }
 
     #[test]

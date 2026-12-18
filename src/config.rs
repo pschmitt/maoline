@@ -121,6 +121,9 @@ pub enum ActionConfig {
     Severity { severity: Severity },
     /// Drop the event: it is neither logged nor notified.
     Ignore,
+    /// Count the event's actor as trusted (`trusted_actor`): later rules
+    /// see it as a trusted action.
+    Trust,
     /// Log the event, but do not send it to the notifiers that would get
     /// it by their `min_severity`.
     Silence,
