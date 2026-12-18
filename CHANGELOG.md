@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Dashboard: events load in pages of 200, and older pages load as you
+  scroll down. `GET /api/events?before=<cursor>` serves them, and
+  `/api/state` names the cursor in `next`. Open critical events are listed
+  however old they are.
 - Dashboard: event kinds are colored (errors and losses red, recoveries
   green, changes orange, new things blue).
 - Dashboard: fits phones. Events become cards instead of a table that was

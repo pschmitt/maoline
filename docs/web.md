@@ -12,6 +12,11 @@ events, newest first.
 Each source has a page too (`#source=<name>`): its provider, how its last
 poll went (time, summary, error), the resources it watches (hosts link to
 their page, buckets, users and volumes are listed) and its recent events.
+
+Events load 200 at a time. Scrolling to the bottom of a page loads the
+next older 200 (or "load older" below the list). Counts on host and source
+pages cover the events loaded so far; the overview's tiles and its open
+critical events always cover everything.
 Source names, provider tags and host names link to these pages everywhere,
 and a whole row in the hosts and sources tables is clickable: a click
 anywhere in it, or Enter on the focused row, opens the page, while links and
@@ -160,7 +165,8 @@ sets a strict Content Security Policy and refuses to be framed.
 
 | Request | Does |
 |---|---|
-| `GET /api/state?limit=500` | counts, sources, maintenance windows, the newest events |
+| `GET /api/state?limit=500` | counts, sources, maintenance windows, the newest events (at most 2000), every open critical event, and `next` when there are older events |
+| `GET /api/events?before=<next>&limit=500` | the next older page of events and its own `next` (`null` on the last page) |
 | `POST /api/ack` `{"ids": [...]}` | acknowledge events |
 | `POST /api/unack` `{"ids": [...]}` | reopen events |
 | `POST /api/maintenance` `{"duration": "2h", "kinds": [...], "resource": ..., "source": ..., "reason": ...}` | add a maintenance window |

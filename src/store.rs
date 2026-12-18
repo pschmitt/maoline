@@ -452,6 +452,27 @@ impl Store {
         Ok(out)
     }
 
+    /// Up to `limit` events, newest first, logged before the event `before`
+    /// (from the newest when `None`). An unknown `before` gives none.
+    pub fn events_page(&self, before: Option<&str>, limit: usize) -> Result<Vec<Event>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT json FROM events
+             WHERE ?1 IS NULL OR seq < (SELECT seq FROM events WHERE id = ?1)
+             ORDER BY seq DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![before, limit as i64], |r| {
+            r.get::<_, String>(0)
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok(ev) = serde_json::from_str::<Event>(&row?) {
+                out.push(ev);
+            }
+        }
+        Ok(out)
+    }
+
     /// Ids of every event already logged.
     pub fn known_event_ids(&self) -> Result<BTreeSet<String>> {
         let conn = self.conn()?;
@@ -636,6 +657,25 @@ mod tests {
         assert_eq!(s.known_event_ids().unwrap().len(), 2);
         assert_eq!(s.prune_events(5).unwrap(), 1);
         assert_eq!(s.load_events().unwrap(), vec![new]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn events_page_walks_back() {
+        let d = tmpdir("page");
+        let s = Store::open(&d).unwrap();
+        let evs: Vec<Event> = (0..5)
+            .map(|i| Event::new("s", "k", Severity::Info, &i.to_string(), i.to_string()))
+            .collect();
+        s.append_events(&evs).unwrap();
+        let first = s.events_page(None, 2).unwrap();
+        assert_eq!(first, vec![evs[4].clone(), evs[3].clone()]);
+        let next = s.events_page(Some(&first[1].id), 2).unwrap();
+        assert_eq!(next, vec![evs[2].clone(), evs[1].clone()]);
+        let last = s.events_page(Some(&next[1].id), 2).unwrap();
+        assert_eq!(last, vec![evs[0].clone()]);
+        assert!(s.events_page(Some(&evs[0].id), 2).unwrap().is_empty());
+        assert!(s.events_page(Some("gone"), 2).unwrap().is_empty());
         fs::remove_dir_all(&d).unwrap();
     }
 

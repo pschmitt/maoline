@@ -96,6 +96,7 @@ form.mw label { display: flex; flex-direction: column; gap: 3px; font-size: 12px
 form.mw input { color: var(--fg); font-size: 14px; }
 dialog:has(form.mw) { width: min(480px, calc(100vw - 32px)); }
 .muted { color: var(--muted); }
+.more { text-align: center; margin: 12px 0; }
 .tag { font-size: 11px; border: 1px solid var(--line); border-radius: 10px; padding: 0 6px; margin-left: 4px; }
   .tag.failed { color: var(--crit, #e5484d); border-color: currentColor; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; background: var(--card);
@@ -215,11 +216,17 @@ h2 { flex-wrap: wrap; }
   <table class="evt"><thead><tr><th>When</th><th>Severity</th><th class="hide-sm">Source</th><th>What</th><th></th></tr></thead>
   <tbody id="events"></tbody></table>
 </div>
+  <p class="muted more" id="more"></p>
   <p class="muted" id="foot"></p>
 </main>
 <script>
 "use strict";
 let state = null;
+// Events come in pages, newest first: the refresh fetches as many as have
+// been loaded, scrolling to the bottom fetches the next older page.
+const PAGE = 200;
+let wanted = PAGE;
+let loadingMore = false;
 const open = new Set();
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -253,10 +260,59 @@ function fail(e) { $("err").textContent = e.message || String(e); $("err").style
 
 async function load() {
   try {
-    state = await api("GET", "/api/state?limit=500");
+    const prev = state;
+    state = await api("GET", "/api/state?limit=" + wanted);
+    // New events push the oldest loaded ones off the page, and the refresh
+    // is capped: keep the older events already loaded.
+    const cut = prev && state.next ? prev.events.findIndex((e) => e.id === state.next) : -1;
+    if (cut >= 0 && cut + 1 < prev.events.length) {
+      const have = new Set(state.events.map((e) => e.id));
+      state.events = state.events.concat(prev.events.slice(cut + 1).filter((e) => !have.has(e.id)));
+      state.next = prev.next;
+    }
     $("err").style.display = "none";
     render();
+    moreIfShort();
   } catch (e) { fail(e); }
+}
+
+// Acknowledge or reopen IDS, also in the older pages the refresh does not
+// fetch again.
+async function setAck(ids, acked) {
+  await api("POST", acked ? "/api/ack" : "/api/unack", {ids});
+  const set = new Set(ids);
+  for (const e of state.events) if (set.has(e.id)) e.acked = acked;
+}
+
+async function loadMore() {
+  if (loadingMore || !state || !state.next) return;
+  loadingMore = true;
+  moreNote();
+  try {
+    const r = await api("GET", "/api/events?limit=" + PAGE + "&before=" + encodeURIComponent(state.next));
+    const have = new Set(state.events.map((e) => e.id));
+    state.events = state.events.concat(r.events.filter((e) => !have.has(e.id)));
+    state.next = r.next;
+    wanted = state.events.length;
+    render();
+  } catch (e) { fail(e); }
+  loadingMore = false;
+  moreIfShort();
+}
+
+// A filter can leave the page shorter than the screen: keep loading until
+// it is full or everything is there.
+function moreIfShort() {
+  moreNote();
+  const m = $("more");
+  if (state && state.next && m.offsetParent && m.getBoundingClientRect().top < innerHeight + 600) loadMore();
+}
+
+function moreNote() {
+  if (!state) return;
+  $("more").innerHTML = loadingMore ? "Loading older events…"
+    : state.next ? `${state.events.length} of ${state.total_events} events loaded · <a href="#" data-more>load older</a>`
+    : state.total_events > PAGE ? `All ${state.total_events} events loaded.` : "";
 }
 
 // Provider marks. OpenStack: Simple Icons (CC0). OCI: Oracle's favicon,
@@ -680,7 +736,7 @@ function renderPage() {
   fc.querySelector(".f-open").checked = filt.open;
   // Open critical events first, without a click; the section is gone
   // when there are none.
-  const crit = state.events.filter((e) => !e.acked && e.severity === "critical" && (showHidden || !isHidden(e)));
+  const crit = (state.open_critical || state.events).filter((e) => !e.acked && e.severity === "critical" && (showHidden || !isHidden(e)));
   $("crit-section").hidden = !crit.length;
   $("crit-events").innerHTML = eventRows(crit);
   const evs = filtered(state.events);
@@ -741,24 +797,24 @@ document.addEventListener("click", async (ev) => {
   const b = ev.target.closest("button, tr.ev");
   if (!b) return;
   try {
-    if (b.dataset.ack) { await api("POST", "/api/ack", {ids: [b.dataset.ack]}); return load(); }
+    if (b.dataset.ack) { await setAck([b.dataset.ack], true); return load(); }
     if (b.dataset.hide) { hidden.add(b.dataset.hide); saveHidden(); render(); return; }
     if (b.dataset.unhide) { hidden.delete(b.dataset.unhide); saveHidden(); render(); return; }
     if (b.dataset.showhidden !== undefined) { showHidden = !showHidden; render(); return; }
     if (b.dataset.clearhidden !== undefined) { hidden.clear(); showHidden = false; saveHidden(); render(); return; }
-    if (b.dataset.ackmany) { await api("POST", "/api/ack", {ids: b.dataset.ackmany.split(",")}); return load(); }
-    if (b.dataset.unackmany) { await api("POST", "/api/unack", {ids: b.dataset.unackmany.split(",")}); return load(); }
-    if (b.dataset.unack) { await api("POST", "/api/unack", {ids: [b.dataset.unack]}); return load(); }
+    if (b.dataset.ackmany) { await setAck(b.dataset.ackmany.split(","), true); return load(); }
+    if (b.dataset.unackmany) { await setAck(b.dataset.unackmany.split(","), false); return load(); }
+    if (b.dataset.unack) { await setAck([b.dataset.unack], false); return load(); }
     if (b.dataset.rmwindow) { await api("DELETE", "/api/maintenance/" + encodeURIComponent(b.dataset.rmwindow)); return load(); }
     if (b.dataset.newwindow !== undefined) { openWindowDialog({source: b.dataset.source, resource: b.dataset.resource}); return; }
     if (b.id === "ack-crit") {
       const ids = [...new Set([...document.querySelectorAll("#crit-events button[data-ack], #crit-events button[data-ackmany]")].flatMap((x) => (x.dataset.ack || x.dataset.ackmany).split(",")))];
-      if (ids.length && await ask(`Acknowledge ${ids.length} critical event${ids.length === 1 ? "" : "s"}?`, "Acknowledge")) { await api("POST", "/api/ack", {ids}); load(); }
+      if (ids.length && await ask(`Acknowledge ${ids.length} critical event${ids.length === 1 ? "" : "s"}?`, "Acknowledge")) { await setAck(ids, true); load(); }
       return;
     }
     if (b.id === "ack-all") {
       const ids = [...new Set([...document.querySelectorAll("#events button[data-ack], #events button[data-ackmany]")].flatMap((x) => (x.dataset.ack || x.dataset.ackmany).split(",")))];
-      if (ids.length && await ask(`Acknowledge ${ids.length} event${ids.length === 1 ? "" : "s"}?`, "Acknowledge")) { await api("POST", "/api/ack", {ids}); load(); }
+      if (ids.length && await ask(`Acknowledge ${ids.length} event${ids.length === 1 ? "" : "s"}?`, "Acknowledge")) { await setAck(ids, true); load(); }
       return;
     }
     if (b.id === "logout") { await api("POST", "/auth/logout"); location.href = "/"; return; }
@@ -790,9 +846,11 @@ $("mw-form").addEventListener("submit", async (ev) => {
 });
 $("mw-cancel").addEventListener("click", () => $("mw-dialog").close());
 $("mw-kinds").addEventListener("input", suggestKinds);
-window.addEventListener("hashchange", () => { if (state) { route(); window.scrollTo(0, 0); } });
+window.addEventListener("hashchange", () => { if (state) { route(); window.scrollTo(0, 0); moreIfShort(); } });
 load();
 setInterval(load, 15000);
+new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) loadMore(); }, {rootMargin: "600px"}).observe($("more"));
+$("more").addEventListener("click", (ev) => { if (ev.target.dataset.more !== undefined) { ev.preventDefault(); loadMore(); } });
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 </script>

@@ -11,6 +11,7 @@
 //! browser send a CORS preflight, which this server never approves, so
 //! another web page cannot act through a visitor's browser.
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::net::SocketAddr;
 
@@ -310,6 +311,7 @@ impl Web {
                 v["oidc"] = json!(self.oidc.is_some());
                 Ok((200, v))
             }
+            (Method::Get, "/api/events") => Ok((200, self.events(query)?)),
             (Method::Post, "/api/ack") => {
                 let r: Ids = serde_json::from_str(body)?;
                 let n = self.store.ack(&r.ids)?;
@@ -355,24 +357,22 @@ impl Web {
     }
 
     /// Everything the page shows, in one response. `limit` caps the events
-    /// (newest first; default 500).
+    /// (newest first; default 500); `next` names the cursor for
+    /// `/api/events` when there are older ones. Open critical events come
+    /// separately, however old, so none hides behind the limit.
     fn state(&self, query: &str) -> Result<Value> {
-        let limit = param(query, "limit")
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(500);
+        let limit = limit(query);
         let acks = self.store.load_acks()?;
         let mut events = self.store.load_events()?;
         events.reverse();
         let open: Vec<&Event> = events.iter().filter(|e| !acks.contains(&e.id)).collect();
         let count = |s: Severity| open.iter().filter(|e| e.severity == s).count();
-        let shown: Vec<Value> = events
+        let shown: Vec<&Event> = events.iter().take(limit).collect();
+        let critical: Vec<&Event> = open
             .iter()
-            .take(limit)
-            .map(|e| {
-                let mut v = serde_json::to_value(e).unwrap_or(Value::Null);
-                v["acked"] = json!(acks.contains(&e.id));
-                v
-            })
+            .copied()
+            .filter(|e| e.severity == Severity::Critical)
+            .take(MAX_LIMIT)
             .collect();
         let windows = self.store.load_windows()?;
         Ok(json!({
@@ -387,9 +387,56 @@ impl Web {
             "sources": self.store.load_status()?,
             "maintenance": windows,
             "expectations": windows,
-            "events": shown,
+            "events": with_acks(&shown, &acks),
+            "next": next_cursor(&shown, limit, events.len()),
+            "open_critical": with_acks(&critical, &acks),
         }))
     }
+
+    /// One page of older events: `before` is the `next` of the previous
+    /// page, `limit` its size (default 500).
+    fn events(&self, query: &str) -> Result<Value> {
+        let limit = limit(query);
+        let before = param(query, "before").filter(|b| !b.is_empty());
+        let acks = self.store.load_acks()?;
+        // One more than asked tells whether there are older ones.
+        let mut page = self.store.events_page(before.as_deref(), limit + 1)?;
+        let more = page.len() > limit;
+        page.truncate(limit);
+        let refs: Vec<&Event> = page.iter().collect();
+        Ok(json!({
+            "events": with_acks(&refs, &acks),
+            "next": if more { page.last().map(|e| e.id.clone()) } else { None },
+        }))
+    }
+}
+
+/// The most events one response carries.
+const MAX_LIMIT: usize = 2000;
+
+fn limit(query: &str) -> usize {
+    param(query, "limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(500)
+        .clamp(1, MAX_LIMIT)
+}
+
+fn with_acks(events: &[&Event], acks: &BTreeSet<String>) -> Vec<Value> {
+    events
+        .iter()
+        .map(|e| {
+            let mut v = serde_json::to_value(e).unwrap_or(Value::Null);
+            v["acked"] = json!(acks.contains(&e.id));
+            v
+        })
+        .collect()
+}
+
+/// The cursor after SHOWN, the first `limit` of `total` events.
+fn next_cursor(shown: &[&Event], limit: usize, total: usize) -> Option<String> {
+    (total > limit)
+        .then(|| shown.last().map(|e| e.id.clone()))
+        .flatten()
 }
 
 #[derive(Deserialize)]
@@ -530,6 +577,46 @@ mod tests {
             "GET /api/state HTTP/1.0\r\nAuthorization: Bearer s3cret\r\n\r\n",
         );
         assert!(state.contains("\"critical\":1"));
+        assert!(state.contains("\"next\":null"), "{state}");
+
+        // Logged after EV: newest first, the log is NEWER, MID, EV.
+        let mid = Event::new("prod", "instance.action", Severity::Info, "0", "y".into());
+        let newer = Event::new("prod", "instance.action", Severity::Info, "2", "z".into());
+        store.append_events(&[mid.clone(), newer.clone()]).unwrap();
+        let first = request(
+            addr,
+            "GET /api/state?limit=1 HTTP/1.0\r\nAuthorization: Bearer s3cret\r\n\r\n",
+        );
+        assert!(
+            first.contains(&format!("\"next\":\"{}\"", newer.id)),
+            "{first}"
+        );
+        // The open critical event is listed although the page is full.
+        let body: Value = serde_json::from_str(first.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["open_critical"][0]["id"], json!(ev.id));
+        assert_eq!(body["events"].as_array().unwrap().len(), 1);
+        let page = request(
+            addr,
+            &format!(
+                "GET /api/events?before={}&limit=1 HTTP/1.0\r\nAuthorization: Bearer s3cret\r\n\r\n",
+                newer.id
+            ),
+        );
+        assert!(
+            page.contains(&mid.id) && page.contains(&format!("\"next\":\"{}\"", mid.id)),
+            "{page}"
+        );
+        let last = request(
+            addr,
+            &format!(
+                "GET /api/events?before={}&limit=5 HTTP/1.0\r\nAuthorization: Bearer s3cret\r\n\r\n",
+                mid.id
+            ),
+        );
+        assert!(
+            last.contains(&ev.id) && last.contains("\"next\":null"),
+            "{last}"
+        );
 
         let body = format!("{{\"ids\":[\"{}\"]}}", ev.id);
         let no_hdr = request(
