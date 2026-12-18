@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Dashboard: "Hide" hides events like one (same source, kind, action and
+  resource) for the browser tab's session, with a count, "show" and
+  "unhide all" next to the filters.
 - Dashboard: runs of the same event (e.g. Oracle's `SummarizeMetricsData`
   every few minutes) collapse into one expandable row with a count and an
   "Ack all".

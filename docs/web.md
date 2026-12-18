@@ -38,6 +38,12 @@ time span and the number of actors. A click expands it to the single
 events; "Ack all" acknowledges the whole run. Events on which a rule acted
 are never folded.
 
+"Hide" on an event or a run hides events like it (same source, kind,
+action and resource) in this browser tab only: nothing changes on the
+server, and a new tab shows everything again. The filters show how many are
+hidden, with "show" (dimmed) and "unhide all". To drop events for good, use
+`ignore` or a rule with an `ignore` action ([rules](rules.md)).
+
 Every events table (overview, host and source pages) has the same filters:
 a severity (all, warning and up, or one severity) and "open only". The
 choice is shared by the pages and kept in the browser. A click on an event

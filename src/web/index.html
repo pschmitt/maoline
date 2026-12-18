@@ -77,6 +77,10 @@ tr.member td:first-child { padding-left: 22px; }
 tr.member td { background: color-mix(in srgb, var(--line) 18%, transparent); }
 .count { font-size: 11px; font-weight: 700; border-radius: 9px; padding: 0 7px; margin-left: 6px;
          background: var(--line); }
+tr.hid td { opacity: .45; }
+td.btns { white-space: nowrap; }
+.hide-btn { color: var(--muted); margin-left: 4px; }
+button.linkish { border: 0; background: none; padding: 0 2px; color: var(--muted); text-decoration: underline; }
 .caret { color: var(--muted); display: inline-block; width: 1em; }
 .mono { font-family: ui-monospace, monospace; font-size: 12px; }
 button, select, input { font: inherit; color: var(--fg); background: var(--card);
@@ -329,10 +333,34 @@ const SEV_CHOICES = [["", "all severities"], ["warning+", "warning and up"], ["c
 function filterControls() {
   return `<select class="f-sev" aria-label="Severity">${SEV_CHOICES.map(([v, l]) =>
     `<option value="${v}"${filt.sev === v ? " selected" : ""}>${l}</option>`).join("")}</select>
-    <label class="muted"><input type="checkbox" class="f-open"${filt.open ? " checked" : ""}> open only</label>`;
+    <label class="muted"><input type="checkbox" class="f-open"${filt.open ? " checked" : ""}> open only</label>
+    <span class="hid-note"></span>`;
+}
+// Events hidden in this browser tab (sessionStorage), by what they are:
+// source, kind, action and resource. Nothing changes on the server.
+const likeKey = (e) => {
+  const d = e.details && typeof e.details === "object" ? e.details : {};
+  return [e.source, e.kind, d.event_name || d.action || "", e.resource_id || e.resource_name || ""].join("|");
+};
+const hidden = new Set((() => { try { return JSON.parse(sessionStorage.getItem("maoline.hidden") || "[]"); } catch (_) { return []; } })());
+let showHidden = false;
+function saveHidden() {
+  try { sessionStorage.setItem("maoline.hidden", JSON.stringify([...hidden])); } catch (_) { /* private mode */ }
+}
+const isHidden = (e) => hidden.has(likeKey(e));
+function hiddenNote() {
+  if (!hidden.size) return "";
+  return `<span class="muted">${hidden.size} hidden</span>
+    <button class="linkish" data-showhidden>${showHidden ? "hide them" : "show"}</button>
+    <button class="linkish" data-clearhidden>unhide all</button>`;
+}
+function hideButton(e) {
+  return isHidden(e)
+    ? `<button class="hide-btn" data-unhide="${esc(likeKey(e))}" title="Show events like this again">Unhide</button>`
+    : `<button class="hide-btn" data-hide="${esc(likeKey(e))}" title="Hide events like this (same source, kind, action and resource) in this browser tab">Hide</button>`;
 }
 function filtered(evs) {
-  return evs.filter((e) => (!filt.open || !e.acked) && (
+  return evs.filter((e) => (showHidden || !isHidden(e)) && (!filt.open || !e.acked) && (
     !filt.sev || (filt.sev === "warning+" ? SEVS[e.severity] >= SEVS.warning : e.severity === filt.sev)));
 }
 document.addEventListener("change", (ev) => {
@@ -389,12 +417,12 @@ function eventRow(e, member) {
     occurred_at: e.occurred_at, observed_at: e.observed_at, in_maintenance: e.in_maintenance, actions: e.actions, details: e.details}) : "";
   const acts = (e.actions || []).map((a) =>
     `<span class="tag ${a.ok ? "" : "failed"}" title="${esc(a.detail + (a.error ? " — " + a.error : ""))}">${a.ok ? "✓" : "✗"} ${esc(a.rule)}: ${esc(a.action)}</span>`).join("");
-  return `<tr class="ev ${e.acked ? "acked" : ""}${member ? " member" : ""}" data-id="${esc(e.id)}">
+  return `<tr class="ev ${e.acked ? "acked" : ""}${member ? " member" : ""}${isHidden(e) ? " hid" : ""}" data-id="${esc(e.id)}">
     <td class="t" title="${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}</td>
     <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
     <td class="hide-sm">${provCell(e.source)}</td>
     <td class="what"><code>${esc(e.kind)}</code>${e.in_maintenance ? '<span class="tag">maintenance</span>' : ""}${acts}<br>${summaryHtml(e)}${detail}</td>
-    <td>${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}</td></tr>`;
+    <td class="btns">${e.acked ? `<button data-unack="${esc(e.id)}">Reopen</button>` : `<button data-ack="${esc(e.id)}">Ack</button>`}${member ? "" : hideButton(e)}</td></tr>`;
 }
 
 // Events in a row that are the same thing again (same source, kind,
@@ -421,12 +449,12 @@ function eventRows(evs) {
     const isOpen = openGroups.has(gid);
     const ids = r.evs.map((x) => x.id).join(",");
     const summary = summaryHtml(e, actors.size > 1 ? `${actors.size} actors` : "");
-    const head = `<tr class="ev grp ${e.acked ? "acked" : ""}" data-grp="${esc(gid)}" title="${isOpen ? "Collapse" : "Expand"}">
+    const head = `<tr class="ev grp ${e.acked ? "acked" : ""}${isHidden(e) ? " hid" : ""}" data-grp="${esc(gid)}" title="${isOpen ? "Collapse" : "Expand"}">
       <td class="t" title="${esc(oldest.observed_at)} – ${esc(e.observed_at)}">${ago(e.occurred_at || e.observed_at)}<br><span class="muted">since ${ago(oldest.occurred_at || oldest.observed_at)}</span></td>
       <td class="sev ${esc(e.severity)}">${esc(e.severity)}</td>
       <td class="hide-sm">${provCell(e.source)}</td>
       <td class="what"><span class="caret">${isOpen ? "▾" : "▸"}</span> <code>${esc(e.kind)}</code><span class="count">×${r.evs.length}</span><br>${summary}</td>
-      <td>${e.acked ? `<button data-unackmany="${esc(ids)}">Reopen all</button>` : `<button data-ackmany="${esc(ids)}">Ack all</button>`}</td></tr>`;
+      <td class="btns">${e.acked ? `<button data-unackmany="${esc(ids)}">Reopen all</button>` : `<button data-ackmany="${esc(ids)}">Ack all</button>`}${hideButton(e)}</td></tr>`;
     return head + (isOpen ? r.evs.map((x) => eventRow(x, true)).join("") : "");
   }).join("");
 }
@@ -551,6 +579,7 @@ function route() {
   $("main-view").hidden = !!(m || sm);
   if (m) renderHost(decodeURIComponent(m[1]), decodeURIComponent(m[2]));
   if (sm) renderSource(decodeURIComponent(sm[1]));
+  for (const n of document.querySelectorAll(".hid-note")) n.innerHTML = hiddenNote();
 }
 
 function render() {
@@ -616,7 +645,7 @@ function renderPage() {
   fc.querySelector(".f-open").checked = filt.open;
   // Open critical events first, without a click; the section is gone
   // when there are none.
-  const crit = state.events.filter((e) => !e.acked && e.severity === "critical");
+  const crit = state.events.filter((e) => !e.acked && e.severity === "critical" && (showHidden || !isHidden(e)));
   $("crit-section").hidden = !crit.length;
   $("crit-events").innerHTML = eventRows(crit);
   const evs = filtered(state.events);
@@ -678,6 +707,10 @@ document.addEventListener("click", async (ev) => {
   if (!b) return;
   try {
     if (b.dataset.ack) { await api("POST", "/api/ack", {ids: [b.dataset.ack]}); return load(); }
+    if (b.dataset.hide) { hidden.add(b.dataset.hide); saveHidden(); render(); return; }
+    if (b.dataset.unhide) { hidden.delete(b.dataset.unhide); saveHidden(); render(); return; }
+    if (b.dataset.showhidden !== undefined) { showHidden = !showHidden; render(); return; }
+    if (b.dataset.clearhidden !== undefined) { hidden.clear(); showHidden = false; saveHidden(); render(); return; }
     if (b.dataset.ackmany) { await api("POST", "/api/ack", {ids: b.dataset.ackmany.split(",")}); return load(); }
     if (b.dataset.unackmany) { await api("POST", "/api/unack", {ids: b.dataset.unackmany.split(",")}); return load(); }
     if (b.dataset.unack) { await api("POST", "/api/unack", {ids: [b.dataset.unack]}); return load(); }
