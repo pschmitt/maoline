@@ -97,7 +97,7 @@ fn in_hours(r: &RuleConfig, at: Timestamp) -> bool {
         .as_deref()
         .and_then(|n| time_zone(n).ok())
         .unwrap_or_else(TimeZone::system);
-    let now = at.to_zoned(tz).time();
+    let now = at.to_zoned_datetime(tz).time();
     r.hours
         .iter()
         .filter_map(|h| parse_hours(h).ok())
