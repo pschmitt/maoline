@@ -451,7 +451,7 @@ fn main_loop(terminal: &mut DefaultTerminal, mut app: App) -> Result<()> {
 /// `MM-DD HH:MM` this year, `YYYY-MM-DD HH:MM` otherwise.
 fn short_time(t: Timestamp, now: Timestamp) -> String {
     let tz = jiff::tz::TimeZone::system();
-    let (t, now) = (t.to_zoned(tz.clone()), now.to_zoned(tz));
+    let (t, now) = (t.to_zoned_datetime(tz.clone()), now.to_zoned_datetime(tz));
     let fmt = if t.date() == now.date() {
         "%H:%M"
     } else if t.year() == now.year() {
