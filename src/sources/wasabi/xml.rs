@@ -79,7 +79,7 @@ pub fn parse(xml: &str) -> Result<Node> {
             }
             Event::Text(t) => {
                 if let Some(n) = stack.last_mut() {
-                    n.text.push_str(&t.decode()?);
+                    n.text.push_str(&t);
                 }
             }
             // `&amp;`, `&#38;`: quick-xml hands entity references over on
@@ -89,8 +89,8 @@ pub fn parse(xml: &str) -> Result<Node> {
                     if let Some(c) = r.resolve_char_ref()? {
                         n.text.push(c);
                     } else {
-                        let name = r.decode()?;
-                        match quick_xml::escape::resolve_predefined_entity(&name) {
+                        let name = &*r;
+                        match quick_xml::escape::resolve_predefined_entity(name) {
                             Some(v) => n.text.push_str(v),
                             None => bail!("unknown XML entity &{name};"),
                         }
@@ -99,7 +99,7 @@ pub fn parse(xml: &str) -> Result<Node> {
             }
             Event::CData(c) => {
                 if let Some(n) = stack.last_mut() {
-                    n.text.push_str(&String::from_utf8_lossy(&c.into_inner()));
+                    n.text.push_str(&c);
                 }
             }
             Event::End(_) => {
