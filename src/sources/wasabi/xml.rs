@@ -53,8 +53,8 @@ impl Node {
     }
 }
 
-fn local(name: &[u8]) -> String {
-    String::from_utf8_lossy(name).into_owned()
+fn local(name: &str) -> String {
+    name.to_string()
 }
 
 pub fn parse(xml: &str) -> Result<Node> {
