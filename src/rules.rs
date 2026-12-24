@@ -113,6 +113,10 @@ fn in_hours(r: &RuleConfig, at: Timestamp) -> bool {
 fn matches(r: &RuleConfig, ev: &Event) -> bool {
     any_glob(&r.kinds, &ev.kind)
         && any_glob(&r.sources, &ev.source)
+        && (r.events.is_empty()
+            || ev.details["event_name"]
+                .as_str()
+                .is_some_and(|n| any_glob(&r.events, n)))
         && (r.resources.is_empty()
             || [ev.resource_id.as_deref(), ev.resource_name.as_deref()]
                 .into_iter()
@@ -121,6 +125,7 @@ fn matches(r: &RuleConfig, ev: &Event) -> bool {
         && r.min_severity.is_none_or(|m| ev.severity >= m)
         && r.in_maintenance.is_none_or(|m| ev.in_maintenance == m)
         && r.trusted_actor.is_none_or(|t| ev.trusted_actor == t)
+        && r.signed.is_none_or(|s| ev.signed == s)
         && (r.actors.is_empty() || ev.actor.as_deref().is_some_and(|a| any_glob(&r.actors, a)))
         && in_hours(r, ev.occurred_at.unwrap_or(ev.observed_at))
 }
@@ -414,6 +419,52 @@ actions = [{ type = "ignore" }]
         assert!(evaluate(&cfg.rule, ev(oracle, "2026-12-17T14:00:00Z")).is_some());
         assert!(evaluate(&cfg.rule, ev(Some("mallory"), "2026-12-17T23:06:00Z")).is_some());
         assert!(evaluate(&cfg.rule, ev(None, "2026-12-17T23:06:00Z")).is_some());
+    }
+
+    #[test]
+    fn a_rule_can_match_the_operation() {
+        let cfg = Config::parse(
+            r#"
+[[rule]]
+name = "backup upkeep"
+events = ["GetVolumeBackup", "Delete*"]
+actions = [{ type = "ignore" }]
+"#,
+        )
+        .unwrap();
+        let ev = |name: Option<&str>| {
+            let ev = Event::new("oci", "audit.event", Severity::Warning, "k", "s".into());
+            match name {
+                Some(n) => ev.details(serde_json::json!({ "event_name": n })),
+                None => ev,
+            }
+        };
+        assert!(evaluate(&cfg.rule, ev(Some("GetVolumeBackup"))).is_none());
+        assert!(evaluate(&cfg.rule, ev(Some("DeleteVolumeBackup"))).is_none());
+        assert!(evaluate(&cfg.rule, ev(Some("CreateVolumeBackup"))).is_some());
+        assert!(evaluate(&cfg.rule, ev(None)).is_some());
+    }
+
+    #[test]
+    fn a_rule_can_require_both_the_actor_and_a_signature() {
+        let cfg = Config::parse(
+            r#"
+[[rule]]
+name = "my own consoles"
+actors = ["alice"]
+signed = true
+actions = [{ type = "ignore" }]
+"#,
+        )
+        .unwrap();
+        let ev = |actor: &str, signed: bool| {
+            Event::new("oci", "audit.event", Severity::Critical, actor, "s".into())
+                .actor(Some(actor), false)
+                .signed(signed)
+        };
+        assert!(evaluate(&cfg.rule, ev("alice", true)).is_none());
+        assert!(evaluate(&cfg.rule, ev("alice", false)).is_some());
+        assert!(evaluate(&cfg.rule, ev("mallory", true)).is_some());
     }
 
     #[test]

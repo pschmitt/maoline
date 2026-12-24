@@ -58,6 +58,7 @@ One table per tenancy and region. See [OCI](oci.md).
 | `compartments` | the tenancy | Compartment OCIDs; the Audit API does not include child compartments |
 | `trusted_principal_ids` | `[]` | Principal OCIDs whose actions are expected; the API key's user is always trusted |
 | `trusted_principal_names` | `[]` | Principal names (globs) whose actions are expected |
+| `console_key_file` | | Key shared with `console`, to recognize [your own consoles](oci.md#your-own-consoles) |
 | `instances` | `[]` (all) | Instance OCIDs or display names to watch |
 | `ignore_event_types` | `[]` | Audit event types (globs) to drop |
 | `include_reads` | `false` | Also report GET and HEAD calls |

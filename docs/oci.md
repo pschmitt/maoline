@@ -78,6 +78,32 @@ the lookup fails, the event keeps the console's id.
 Audit events can arrive minutes late, so every poll reads the last
 `audit_overlap_minutes` (30) again and skips events it has seen.
 
+## Your own consoles
+
+[console](https://github.com/pschmitt/console) can sign the requests that open
+and close an OCI console connection. Give both the same random key (at least
+32 characters, e.g. `openssl rand -hex 32`) and ignore only what is signed:
+
+```toml
+[[oci]]
+name = "oracle"
+console_key_file = "/run/secrets/console-oci-key"
+
+[[rule]]
+name = "my own consoles"
+sources = ["oracle"]
+kinds = ["audit.event"]
+actors = ["alice"]
+signed = true
+actions = [{ type = "ignore" }]
+```
+
+The signature covers the instance and the time: opening a connection must
+follow it within five minutes, closing it within a day. It does not stop
+someone who has the key as well as the OCI credentials, and one who can read
+the audit log could reuse a signature for the same instance within those five
+minutes.
+
 ## Noise
 
 OCI services act in your compartments on their own: Cloud Guard, logging,

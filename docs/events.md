@@ -16,6 +16,7 @@ the actor if known, a one-line summary and the raw provider data
   "resource_name": "web-01",
   "actor": "a9f0…",
   "trusted_actor": false,
+  "signed": false,
   "in_maintenance": false,
   "summary": "live-migration on web-01 from another project (likely the operator) (a9f0…)",
   "details": { "action": "live-migration", "foreign_project": true, "instance_action": { } }

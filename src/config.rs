@@ -84,6 +84,10 @@ pub struct RuleConfig {
     /// Source names (globs); empty: every source.
     #[serde(default)]
     pub sources: Vec<String>,
+    /// Operation names (globs) of OCI audit events; empty: any event. An
+    /// event without an operation does not match a list.
+    #[serde(default)]
+    pub events: Vec<String>,
     /// Resource ids or names (globs); empty: any resource.
     #[serde(default)]
     pub resources: Vec<String>,
@@ -97,6 +101,9 @@ pub struct RuleConfig {
     /// Only events by a trusted (`true`) or untrusted (`false`) actor.
     #[serde(default)]
     pub trusted_actor: Option<bool>,
+    /// Only events whose request was (`true`) or was not (`false`) signed.
+    #[serde(default)]
+    pub signed: Option<bool>,
     /// Actors (globs); empty: any actor. An event without an actor does
     /// not match a list.
     #[serde(default)]
@@ -298,6 +305,9 @@ pub struct OciConfig {
     /// Principal names whose actions are expected (glob patterns).
     #[serde(default)]
     pub trusted_principal_names: Vec<String>,
+    /// Key shared with `console`, which signs its console requests with it.
+    #[serde(default)]
+    pub console_key_file: Option<PathBuf>,
     /// Only watch these instances (OCIDs or display names). Empty: all.
     #[serde(default)]
     pub instances: Vec<String>,

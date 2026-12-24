@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- OCI: `console_key_file` verifies the signature that `console` puts in the
+  user agent of its console requests. Such events are `signed`, and rules can
+  match on it: `signed = true` ignores your own consoles while others with the
+  same credentials still raise the alarm.
+- Rules can match the operation of an OCI audit event: `events`.
+
 - Dashboard: events load in pages of 200, and older pages load as you
   scroll down. `GET /api/events?before=<cursor>` serves them, and
   `/api/state` names the cursor in `next`. Open critical events are listed

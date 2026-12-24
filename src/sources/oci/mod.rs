@@ -1,6 +1,7 @@
 //! Oracle Cloud Infrastructure: the Audit log, compute instances and
 //! instance maintenance events, read with an API key.
 
+mod console_sig;
 mod sign;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -107,6 +108,8 @@ pub struct Ctx<'a> {
     /// Routine audit event names (globs): info regardless of the principal.
     pub info: &'a [String],
     pub overlap: SignedDuration,
+    /// Checks the signature of console requests; `None`: none counts.
+    pub console_key: Option<&'a ring::hmac::Key>,
 }
 
 impl Ctx<'_> {
@@ -117,6 +120,19 @@ impl Ctx<'_> {
                     .iter()
                     .any(|p| glob_match::glob_match(p, n))
             })
+    }
+
+    /// Was this console request made by `console` with our key? Only when
+    /// maoline knows the instance: that is what the signature is for.
+    fn console_signed(&self, ev: &Value, name: &str, instance: Option<&str>) -> bool {
+        let agent = str_field(&ev["data"]["identity"], "userAgent");
+        let at = str_field(ev, "eventTime").and_then(parse_time);
+        match (self.console_key, agent, instance, at) {
+            (Some(key), Some(agent), Some(instance), Some(at)) => {
+                console_sig::verify(key, name, agent, instance, at)
+            }
+            _ => false,
+        }
     }
 
     fn audit_event(&self, ev: &Value) -> Option<Event> {
@@ -192,6 +208,7 @@ impl Ctx<'_> {
             )
             .resource(resource_id.unwrap_or("-"), resource_name)
             .actor(Some(actor), trusted)
+            .signed(self.console_signed(ev, name, str_field(instance, "id")))
             .occurred(str_field(ev, "eventTime").and_then(parse_time))
             .details(json!({
                 "event_type": event_type,
@@ -381,6 +398,7 @@ pub struct Oci {
     client: reqwest::blocking::Client,
     profile: sign::Profile,
     signer: sign::Signer,
+    console_key: Option<ring::hmac::Key>,
 }
 
 impl Oci {
@@ -398,12 +416,31 @@ impl Oci {
         }
         let key_file: Option<PathBuf> = cfg.key_file.clone();
         let signer = sign::Signer::new(&profile, key_file.as_deref())?;
+        let console_key = cfg
+            .console_key_file
+            .as_deref()
+            .map(|f| {
+                let key = crate::config::read_secret(f)?;
+                let key = key.trim();
+                anyhow::ensure!(
+                    key.len() >= console_sig::MIN_KEY,
+                    "{}: the console key needs at least {} characters",
+                    f.display(),
+                    console_sig::MIN_KEY
+                );
+                Ok(ring::hmac::Key::new(
+                    ring::hmac::HMAC_SHA256,
+                    key.as_bytes(),
+                ))
+            })
+            .transpose()?;
         Ok(Oci {
             exclude: crate::sources::Exclude::new(&cfg.exclude_names, &cfg.exclude_tags),
             client: http_client(Duration::from_secs(60))?,
             cfg,
             profile,
             signer,
+            console_key,
         })
     }
 
@@ -668,6 +705,7 @@ impl Source for Oci {
             sensitive: &self.cfg.sensitive_events,
             info: &self.cfg.info_events,
             overlap: SignedDuration::from_mins(self.cfg.audit_overlap_minutes as i64),
+            console_key: self.console_key.as_ref(),
         };
         let (events, next) = diff(&prev, &obs, &ctx, Timestamp::now());
         let resources = obs
@@ -750,6 +788,7 @@ mod tests {
             sensitive: &sensitive,
             info: &["SummarizeMetricsData".to_string()],
             overlap: SignedDuration::from_mins(30),
+            console_key: None,
         };
         diff(prev, obs, &ctx, Timestamp::now())
     }

@@ -71,6 +71,10 @@ pub struct Event {
     /// Whether the actor is one of the configured trusted identities.
     #[serde(default)]
     pub trusted_actor: bool,
+    /// Whether the request carried a valid signature (OCI consoles opened
+    /// with `console` and the shared key).
+    #[serde(default)]
+    pub signed: bool,
     /// Whether a maintenance window (`maoline maintenance add`) covered it.
     /// Logs written before the rename call it `expected`.
     #[serde(default, alias = "expected")]
@@ -112,6 +116,7 @@ impl Event {
             resource_name: None,
             actor: None,
             trusted_actor: false,
+            signed: false,
             in_maintenance: false,
             summary,
             details: serde_json::Value::Null,
@@ -128,6 +133,11 @@ impl Event {
     pub fn actor(mut self, actor: Option<&str>, trusted: bool) -> Self {
         self.actor = actor.filter(|a| !a.is_empty()).map(str::to_string);
         self.trusted_actor = trusted;
+        self
+    }
+
+    pub fn signed(mut self, signed: bool) -> Self {
+        self.signed = signed;
         self
     }
 

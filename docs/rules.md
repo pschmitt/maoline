@@ -87,10 +87,12 @@ everything.
 | --- | --- |
 | `kinds` | Event kinds, globs ([events](events.md)) |
 | `sources` | Source names, globs |
+| `events` | Operation names of OCI audit events (`details.event_name`), globs; other events do not match |
 | `resources` | Resource ids or names, globs |
 | `min_severity` | `info`, `warning` or `critical`, as earlier rules left it |
 | `in_maintenance` | `true`: only inside a maintenance window; `false`: only outside |
 | `trusted_actor` | `true`: only actions of trusted identities; `false`: only the others |
+| `signed` | `true`: only requests with a valid signature ([OCI consoles](oci.md#your-own-consoles)); `false`: only the others |
 | `actors` | Who did it (the event's `actor`), globs; an event without an actor does not match |
 | `hours` | Daily windows `HH:MM-HH:MM` the event happened in (its `occurred_at`, else when maoline saw it); a window may wrap midnight, the end is not included |
 | `timezone` | Time zone of `hours`, e.g. `UTC` or `Europe/Berlin`; the system's when not set. Names other than `UTC` need the system's time zone database |
